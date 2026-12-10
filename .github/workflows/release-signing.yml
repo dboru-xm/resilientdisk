@@ -1,0 +1,71 @@
+# Release signing (SignPath OSS) — PENDING
+#
+# 待 SignPath OSS 审核通过后启用本工作流。
+# 启用前置条件：
+#   1. 公开仓库地址（Gitee 镜像或 GitHub 镜像均可，SignPath 需要可公开访问的源码 URL）
+#   2. MIT LICENSE 在仓库根目录
+#   3. 由 CI 构建出的 onedir artifact（不要签名本地手工构建的二进制）
+#   4. SignPath 项目/组织 slug、签名策略 slug 写入仓库 Secrets/Variables
+#
+# 审核通过后：
+#   - 删除 `if: false`
+#   - 把触发方式改为 tag push（例如 v*）
+#   - 在 SignPath 控制台创建 "release-signing" 策略并批准本仓库
+#
+# 说明：签名不会改变程序行为；它只是让 Windows 明确发布者身份，
+# 从而减少 SmartScreen "未知发布者" 提示。
+
+name: Release signing (SignPath OSS)
+
+on:
+  workflow_dispatch:
+  # push:
+  #   tags:
+  #     - "v*"
+
+jobs:
+  build:
+    name: Build onedir artifact
+    if: false  # PENDING: remove after SignPath OSS approval
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -t tests -v
+      - name: Build onedir (no UPX, version resource)
+        run: python -m PyInstaller --noconfirm --clean --onedir --console --noupx --name resilientdisk --version-file version_info.txt --collect-submodules resilientdisk run_resilientdisk.py
+      - name: Upload unsigned artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: resilientdisk-unsigned
+          path: dist/resilientdisk/**
+
+  sign:
+    name: Sign with SignPath (pending approval)
+    needs: build
+    if: false  # PENDING: SignPath OSS application
+    runs-on: windows-latest
+    steps:
+      - name: Download unsigned artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: resilientdisk-unsigned
+          path: dist/resilientdisk
+      # 审核通过后取消注释，并配置 SIGNPATH_* secrets。
+      # - name: Submit signing request
+      #   uses: signpath/github-action-submit-signing-request@v1
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      #     project-slug: resilientdisk
+      #     signing-policy-slug: release-signing
+      #     artifact-configuration-slug: zip
+      #     input-artifact-path: dist/resilientdisk
+      #     output-artifact-path: dist/resilientdisk-signed
+      - name: Placeholder
+        run: echo "Signing is disabled until the SignPath OSS application is approved."

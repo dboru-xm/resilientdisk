@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resilientdisk"
+version = "1.0.0"
+description = "ResilientDisk: read-only gentle imaging tool for failing Windows drives"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ResilientDisk contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+resilientdisk = "resilientdisk.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["resilientdisk*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

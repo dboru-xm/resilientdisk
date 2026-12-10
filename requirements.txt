@@ -1,0 +1,9 @@
+# ResilientDisk 运行时不需要任何第三方依赖（Python 3.10+ 标准库 + ctypes）。
+# 下列依赖仅用于构建 Windows 单文件 exe（见 build_exe.bat），版本为已验证组合。
+pyinstaller==6.22.3
+altgraph==0.17.5
+packaging==26.4
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+pyinstaller-hooks-contrib==2026.11
+setuptools==84.2.1

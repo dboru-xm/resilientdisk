@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+.venv-*/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# PyInstaller / packaging
+build/
+dist/
+dist_dir/
+_run_tmp*/
+vendor_fetch.py
+build_broken*/
+*.spec
+*.exe
+*.manifest
+wheels/
+vendor/
+
+# ResilientDisk 运行/测试产物（不要提交）
+data/
+demo/
+tests/.tmp/
+logs/
+reports/
+images/
+ResilientDisk_Reports/
+ResilientDisk_Images/
+DiskScope_Reports/
+DiskScope_Images/
+*.db
+*.db-wal
+*.db-shm
+*.img
+report.html
+scan-*-report.*
+scan-*-*.csv
+*.log
+*.zip
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

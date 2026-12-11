@@ -227,9 +227,14 @@ def check_image_target(
     except OSError:
         free = None
     if free is not None and free < int(size) + (64 << 20):
+        # V1.0.1：严格预检——剩余空间必须覆盖“镜像预期大小 + 64 MiB 余量”，
+        # 否则直接拒绝，绝不先创建/预分配再写到一半失败。
+        needed = int(size) + (64 << 20)
         raise ImageError(
-            f"目标磁盘剩余空间不足：需要约 {size / (1 << 30):.1f} GB，"
-            f"当前可用 {free / (1 << 30):.1f} GB"
+            f"目标磁盘剩余空间不足：镜像预期 {size / (1 << 30):.2f} GB，"
+            f"加 64 MiB 余量共需 {needed / (1 << 30):.2f} GB，"
+            f"当前可用仅 {free / (1 << 30):.2f} GB。"
+            f"请换到空间足够的磁盘，或只扫描不加 --make-image。"
         )
 
     filesystem = winio.get_filesystem(parent)

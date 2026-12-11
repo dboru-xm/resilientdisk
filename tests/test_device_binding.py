@@ -276,6 +276,7 @@ class TestCliBindingIntegration(unittest.TestCase):
             instance_id="USBSTOR\\DISK&VEN_TEST",
             fallback_instance="USB\\VID_1&PID_2",
             allow_internal=True,
+            dismount_enabled=False,
         )
 
     def test_non_usb_binding_is_not_restarted(self):

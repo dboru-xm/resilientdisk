@@ -50,6 +50,14 @@ STATUS_TEXT = {
 # 供交互向导在 scan 结束后找到刚创建的扫描记录
 _LAST_SCAN_ID: int | None = None
 
+# --------------------------------------------------------------------------
+# V1.0.1 防呆与快速失败
+# --------------------------------------------------------------------------
+# 超过该容量的目标默认提示“全量镜像不划算”（本项目定位是小容量移动存储）。
+LARGE_TARGET_BYTES = 128 << 30
+# 软复位连续失败达到该次数后，本次运行不再自动复位（--reset-fail-limit 可调，0=不熔断）。
+DEFAULT_RESET_FAIL_LIMIT = 1
+
 
 # --------------------------------------------------------------------------
 # 输出辅助
@@ -470,11 +478,14 @@ def _device_lost_prompt(
     timeout_s: float = DEFAULT_MANUAL_WAIT_S,
     lba: int | None = None,
     pass_no: int = 1,
+    letter: str | None = None,
 ) -> bool:
     """阻塞提示；返回 True 表示重试，False 表示退出。
 
     v1.0：默认最多等 10 分钟（``--manual-wait`` 可调，0 = 永久等待）。
-    超时后返回 False，由调用方保存断点/生成部分报告并退出，避免挂机空等。
+    v1.0.1：明确提示“插拔后没有盘符要去磁盘管理手动分配”。濒死设备重新枚举后
+    Windows 经常不自动分配盘符（或改成别的字母），只提示“按 Enter”会让用户
+    反复按回车却始终打不开卷。
     """
     waiting = f"，{timeout_s / 60:g} 分钟内无操作将自动保存断点并退出" if timeout_s > 0 else ""
     print(
@@ -483,6 +494,14 @@ def _device_lost_prompt(
     )
     if scan_id is not None:
         print(f"   扫描 #{scan_id} 的断点已保存（偏移 {human_size(offset)}）", file=sys.stderr)
+    letter_hint = f"（建议保持原盘符 {letter}:）" if letter else ""
+    print(
+        f"⚠️ 若插拔后未自动分配盘符，请打开【磁盘管理】手动为设备分配盘符{letter_hint}，"
+        f"然后按 Enter 继续。",
+        file=sys.stderr,
+    )
+    print("   （Win+X → 磁盘管理；右键磁盘 → 更改驱动器号和路径 → 添加）", file=sys.stderr)
+    _print_ghost_letter_hint()
     deadline = time.monotonic() + timeout_s if timeout_s > 0 else None
     while True:
         remaining = 0.0 if deadline is None else max(0.0, deadline - time.monotonic())
@@ -529,11 +548,12 @@ def _wait_for_device(
     """掉盘后循环提示，直到重新打开成功或用户退出/等待超时；返回 reader 或 None。"""
     wait_timeout = _manual_wait_seconds(args)
     lba = (offset // sector_size) if sector_size else None
+    letter = usbreset.volume_letter(raw_target)
     while True:
         if not _can_prompt():
             return None
         if not _device_lost_prompt(
-            scan_id, offset, timeout_s=wait_timeout, lba=lba, pass_no=pass_no
+            scan_id, offset, timeout_s=wait_timeout, lba=lba, pass_no=pass_no, letter=letter
         ):
             return None
         try:
@@ -547,7 +567,11 @@ def _wait_for_device(
             )
         except (OSError, PermissionError) as exc:
             eventlog.exception("ERROR", exc, "人工拔插后重新打开失败", target=raw_target)
-            print(f"重新打开失败: {exc}（请确认设备已插好、盘符未变）", file=sys.stderr)
+            print(
+                f"重新打开失败: {exc}（请确认设备已插好；若没有盘符，"
+                f"请在【磁盘管理】中手动分配盘符后再按 Enter）",
+                file=sys.stderr,
+            )
             continue
         print("设备已重新连接，从断点继续扫描 ...", file=sys.stderr)
         eventlog.info(
@@ -612,7 +636,16 @@ def _capture_binding_if_needed(
         return None
 
 
-def _record_reset_stats(store: Store | None, scan_id: int | None, attempts: int, success: bool) -> None:
+def _record_reset_stats(
+    store: Store | None,
+    scan_id: int | None,
+    attempts: int,
+    success: bool,
+    *,
+    skipped: bool = False,
+    circuit_open: bool = False,
+) -> None:
+    """累计软复位统计（V1.0.1 增加“熔断/跳过”计数）。"""
     if store is None or scan_id is None:
         return
     try:
@@ -622,10 +655,22 @@ def _record_reset_stats(store: Store | None, scan_id: int | None, attempts: int,
             {
                 "auto_reset_attempts": int(current.get("auto_reset_attempts") or 0) + int(attempts),
                 "auto_reset_success": 1 if success else int(current.get("auto_reset_success") or 0),
+                "auto_reset_skipped": int(current.get("auto_reset_skipped") or 0) + (1 if skipped else 0),
+                "auto_reset_circuit_broken": (
+                    1 if circuit_open else int(current.get("auto_reset_circuit_broken") or 0)
+                ),
             },
         )
     except Exception:
         pass
+
+
+def _reset_fail_limit(args) -> int:
+    """软复位连续失败几次后熔断；0 表示每次掉盘都还尝试。"""
+    try:
+        return max(0, int(getattr(args, "reset_fail_limit", DEFAULT_RESET_FAIL_LIMIT)))
+    except (TypeError, ValueError):
+        return DEFAULT_RESET_FAIL_LIMIT
 
 
 def _reset_wait_seconds(args) -> float:
@@ -689,8 +734,28 @@ def _try_auto_reset(
     （默认 15s）；探测就绪后立刻重开句柄，超时才回落到人工拔插提示。
 
     成功返回新的 reader；失败返回 None，调用方继续走人工拔插提示。
+
+    V1.0.1 实测结论：濒死主控上 ``pnputil /restart-device`` 会稳定返回 0，
+    但卷永远停在 ``ERROR_ACCESS_DENIED(5)``，``mountvol /D`` 把盘符删掉后探测变成
+    ``ERROR_FILE_NOT_FOUND(2)``，只能靠**物理拔插**恢复。因此默认：
+    ``--auto-reset-attempts 1``、失败 **1 次即熔断**（本次运行不再自动复位），
+    避免一次挂机里重复 100+ 次注定失败的复位、每次白等 5~15 秒。
     """
     if target_kind == "image" or not getattr(args, "auto_reset", True):
+        return None
+    if getattr(args, "_auto_reset_circuit_open", False):
+        print(
+            "\n⛔ 自动软复位已熔断（本次运行此前已失败），不再重试，直接进入人工拔插。",
+            file=sys.stderr,
+        )
+        eventlog.warn(
+            "RESET_CIRCUIT", "自动软复位已熔断，跳过本次尝试",
+            scan_id=scan_id,
+            lba=(offset // sector_size) if sector_size else None,
+            offset=offset,
+            pass_no=pass_no,
+        )
+        _record_reset_stats(store, scan_id, 0, False, skipped=True)
         return None
     attempts = max(1, int(getattr(args, "auto_reset_attempts", 1) or 1))
     reset_wait = _reset_wait_seconds(args)
@@ -747,6 +812,9 @@ def _try_auto_reset(
                 instance_id=instance_id or None,
                 fallback_instance=fallback_instance or None,
                 allow_internal=allow_internal,
+                # 默认不执行 mountvol /D：它会把盘符删掉，而濒死设备通常只能靠
+                # 物理拔插重新枚举，等于亲手制造“盘符已消失”。
+                dismount_enabled=bool(getattr(args, "mountvol_reset", False)),
             )
         except Exception as exc:  # 软复位失败不能打断扫描流程
             eventlog.exception("RESET_FAIL", exc, "软复位调用异常", target=raw_target)
@@ -776,6 +844,7 @@ def _try_auto_reset(
             )
             continue
         _record_reset_stats(store, scan_id, tried, True)
+        args._auto_reset_failures = 0
         lba = offset // sector_size if sector_size else None
         eventlog.info(
             "RESUME", "软复位成功后从断点恢复",
@@ -789,7 +858,29 @@ def _try_auto_reset(
             file=sys.stderr,
         )
         return reader
-    _record_reset_stats(store, scan_id, tried, False)
+    # 失败：累计失败次数，达到阈值后打开“本次运行不再软复位”的熔断开关。
+    failures = int(getattr(args, "_auto_reset_failures", 0) or 0) + max(1, tried)
+    args._auto_reset_failures = failures
+    limit = _reset_fail_limit(args)
+    circuit_open = bool(limit and failures >= limit)
+    if circuit_open:
+        args._auto_reset_circuit_open = True
+        print(
+            f"\n⛔ 软复位已失败 {failures} 次（阈值 {limit}），本次运行不再自动复位；"
+            f"后续掉盘将直接提示人工拔插。",
+            file=sys.stderr,
+        )
+        print(
+            "   提示：若插拔后没有盘符，请用【磁盘管理】手动分配；"
+            "加 --reset-fail-limit 0 可恢复“每次掉盘都尝试”。",
+            file=sys.stderr,
+        )
+        eventlog.warn(
+            "RESET_CIRCUIT", "自动软复位熔断打开",
+            scan_id=scan_id, failures=failures, limit=limit,
+        )
+    _print_ghost_letter_hint()
+    _record_reset_stats(store, scan_id, tried, False, circuit_open=circuit_open)
     return None
 
 
@@ -846,6 +937,82 @@ def _run_engine_interruptible(engine: ScanEngine, plan: Plan, **run_kwargs) -> d
     if "error" in box:
         raise box["error"]
     return box.get("stats") or {}
+
+
+def _supports_color(stream=None) -> bool:
+    """终端支持 ANSI 彩色时才用红色警告（重定向/管道保持纯文本）。"""
+    stream = stream or sys.stdout
+    if os.environ.get("NO_COLOR"):
+        return False
+    try:
+        return bool(stream.isatty())
+    except Exception:
+        return False
+
+
+def _red(text: str) -> str:
+    return f"\033[1;31m{text}\033[0m" if _supports_color() else text
+
+
+def _green(text: str) -> str:
+    return f"\033[92m{text}\033[0m" if _supports_color() else text
+
+
+_GHOST_LETTER_HINT_SHOWN = False
+
+
+def _print_ghost_letter_hint() -> None:
+    """软复位失败/降级人工时，提示同目录的 fix_drive_letter.bat（每次运行只提示一次）。"""
+    global _GHOST_LETTER_HINT_SHOWN
+    if _GHOST_LETTER_HINT_SHOWN:
+        return
+    _GHOST_LETTER_HINT_SHOWN = True
+    print(
+        _green(
+            "💡 如果重新插拔后 Windows 仍不分配盘符，"
+            "请双击运行本目录下的 fix_drive_letter.bat 进行一键修复。"
+        ),
+        file=sys.stderr,
+    )
+
+
+def _warn_large_target(size: int, args=None, ask: bool = True) -> bool:
+    """大容量目标防呆：>128 GB 时红色警告并默认拒绝。
+
+    返回 True 表示继续。``--yes`` / ``--allow-large`` 可跳过；非交互环境
+    （脚本、管道）默认拒绝，避免误把 1 TB 移动硬盘拖进全量镜像。
+    """
+    if int(size) <= LARGE_TARGET_BYTES:
+        return True
+    message = (
+        "⚠️ 目标容量较大，全量镜像可能耗时极长且撑满目标盘。"
+        "建议仅扫描或用专业分区工具。继续？[Y/N]"
+    )
+    print(_red(f"\n{message}"), file=sys.stderr)
+    print(
+        f"   目标 {human_size(size)}，超过 {human_size(LARGE_TARGET_BYTES)} 阈值；"
+        f"ResilientDisk 定位是小容量、易假死的移动存储（TF/SD/录音笔/记录仪）。",
+        file=sys.stderr,
+    )
+    if args is not None and (
+        getattr(args, "yes", False) or getattr(args, "allow_large", False)
+    ):
+        print("   已通过 --yes / --allow-large 跳过确认。", file=sys.stderr)
+        return True
+    if ask and _can_prompt():
+        try:
+            answer = input("> ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        if answer in ("y", "yes"):
+            return True
+        print("已取消（未读取任何数据）。", file=sys.stderr)
+        return False
+    print(
+        "   非交互环境：为避免误扫大容量设备已拒绝；确认要继续请加 --allow-large。",
+        file=sys.stderr,
+    )
+    return False
 
 
 def _check_image_location(args, image_path: Path, size: int, target_kind: str, raw_target: str) -> None:
@@ -1203,6 +1370,8 @@ def _log_scan_end(scan_id: int, status: str, summary, status_code: int) -> None:
                 if row_get(summary, "auto_reset_attempts")
                 else None
             ),
+            auto_reset_skipped=row_get(summary, "auto_reset_skipped") or None,
+            auto_reset_circuit_broken=row_get(summary, "auto_reset_circuit_broken") or None,
             image_written_bytes=row_get(summary, "image_written_bytes") or None,
         )
     except Exception:
@@ -1247,6 +1416,10 @@ def cmd_scan(args) -> int:
         eventlog.error("ERROR", "目标大小为 0，无法扫描", target=raw_target)
         print("目标大小为 0，无法扫描", file=sys.stderr)
         return 2
+
+    # V1.0.1 防呆：>128 GB 的目标默认红色警告并拒绝（--plan-only 不读数据，不提示）。
+    if not args.plan_only and not _warn_large_target(size, args):
+        return 0
 
     store = None
     image_writer = None
@@ -1507,12 +1680,17 @@ def cmd_scan(args) -> int:
                 f"（补扫 {summary.get('rescan_done_jobs', 0)}/{summary.get('rescan_jobs', 0)} 个区间）",
                 file=sys.stderr,
             )
-        if summary.get("auto_reset_attempts"):
-            print(
-                f"USB 软复位: 尝试 {summary.get('auto_reset_attempts')} 次，"
-                f"{'成功' if summary.get('auto_reset_success') else '未成功（已保留人工拔插提示）'}",
-                file=sys.stderr,
+        if summary.get("auto_reset_attempts") or summary.get("auto_reset_skipped"):
+            reset_text = (
+                f"USB 软复位: 尝试 {summary.get('auto_reset_attempts', 0)} 次，"
+                f"{'成功' if summary.get('auto_reset_success') else '未成功'}"
             )
+            if summary.get("auto_reset_circuit_broken"):
+                reset_text += (
+                    f"；已熔断，后续跳过 {summary.get('auto_reset_skipped', 0)} 次"
+                    f"（直接人工拔插）"
+                )
+            print(reset_text, file=sys.stderr)
         if summary.get("image_error"):
             print(f"⚠️ 镜像写入异常: {summary['image_error']}", file=sys.stderr)
         if image_writer is not None:
@@ -1747,6 +1925,16 @@ def cmd_resume(args) -> int:
                 f"（补扫 {summary.get('rescan_done_jobs', 0)}/{summary.get('rescan_jobs', 0)} 个区间）",
                 file=sys.stderr,
             )
+        if summary.get("auto_reset_attempts") or summary.get("auto_reset_skipped"):
+            reset_text = (
+                f"USB 软复位: 尝试 {summary.get('auto_reset_attempts', 0)} 次，"
+                f"{'成功' if summary.get('auto_reset_success') else '未成功'}"
+            )
+            if summary.get("auto_reset_circuit_broken"):
+                reset_text += (
+                    f"；已熔断，后续跳过 {summary.get('auto_reset_skipped', 0)} 次"
+                )
+            print(reset_text, file=sys.stderr)
         if not args.no_export:
             print("\n更新报告:", file=sys.stderr)
             outputs = _generate_outputs(store, int(row["id"]), report_dir, max_files=int(args.web_files))
@@ -2236,6 +2424,10 @@ def _wizard_body() -> int:
         print("已取消。")
         return 0
 
+    # V1.0.1 防呆：大容量设备在向导里就先拦一次，避免一路走到镜像创建才发现。
+    if not _warn_large_target(int(volume.get("total_bytes") or 0)):
+        return 0
+
     mode = _ask_mode()
     mode_text = {
         1: "快速预演",
@@ -2439,10 +2631,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--auto-reset-attempts", type=int, default=1, help="软复位尝试次数（默认 1）")
     p.add_argument(
+        "--reset-fail-limit", type=int, default=DEFAULT_RESET_FAIL_LIMIT,
+        help="软复位连续失败 N 次后熔断，本次运行不再自动复位（默认 1；0 = 不熔断）",
+    )
+    p.add_argument(
+        "--mountvol-reset", action="store_true", default=False,
+        help="探测连续 ACCESS_DENIED 时执行 mountvol <盘符>: /D（默认关闭：会移除盘符，"
+             "濒死设备通常只能靠人工拔插恢复）",
+    )
+    p.add_argument(
         "--manual-wait", type=float, default=DEFAULT_MANUAL_WAIT_S,
         help="人工拔插提示的最长等待秒数（默认 600 = 10 分钟，0 = 永久等待）",
     )
     p.add_argument("--yes", "-y", action="store_true", help="跳过确认")
+    p.add_argument(
+        "--allow-large", action="store_true",
+        help="目标容量 >128GB 时不再询问（用于确实要全量镜像的大容量设备）",
+    )
     p.set_defaults(func=cmd_scan)
 
     p = sub.add_parser("resume", parents=[common], help="从断点续传")
@@ -2475,6 +2680,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="[兼容保留] 等价于 --reset-wait（旧参数名）",
     )
     p.add_argument("--auto-reset-attempts", type=int, default=1, help="软复位尝试次数（默认 1）")
+    p.add_argument(
+        "--reset-fail-limit", type=int, default=DEFAULT_RESET_FAIL_LIMIT,
+        help="软复位连续失败 N 次后熔断，本次运行不再自动复位（默认 1；0 = 不熔断）",
+    )
+    p.add_argument(
+        "--mountvol-reset", action="store_true", default=False,
+        help="探测连续 ACCESS_DENIED 时执行 mountvol <盘符>: /D（默认关闭）",
+    )
     p.add_argument(
         "--manual-wait", type=float, default=DEFAULT_MANUAL_WAIT_S,
         help="人工拔插提示的最长等待秒数（默认 600 = 10 分钟，0 = 永久等待）",

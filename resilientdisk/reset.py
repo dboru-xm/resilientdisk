@@ -964,6 +964,7 @@ def soft_reset(
     allow_internal: bool = False,
     probe: Callable[[str], dict] | None = None,
     dismount: Callable[[str], tuple[bool, str]] | None = None,
+    dismount_enabled: bool = False,
 ) -> ResetResult:
     """软复位目标设备，并轮询等待它重新枚举就绪。
 
@@ -976,9 +977,13 @@ def soft_reset(
     ``reset_wait_s``（默认 15s）内就绪立即返回成功，超时才判定失败并
     由调用方降级为人工拔插提示。``probe`` 可注入（测试用）。
 
-    v1.0 快失败：连续 ``_ACCESS_DENIED_STREAK`` 次 ``ERROR_ACCESS_DENIED(5)``
-    时调用 ``mountvol <盘符>: /D`` 强制卸载旧挂载点；此后 ``_MOUNTVOL_GRACE_S``
-    秒内仍不可访问就立即返回失败（不再等满 ``reset_wait_s``）。
+    连续 ``_ACCESS_DENIED_STREAK`` 次 ``ERROR_ACCESS_DENIED(5)`` 说明旧卷挂载点
+    已经死锁，此时**不再等满 ``reset_wait_s``**：只再给 ``_MOUNTVOL_GRACE_S`` 秒，
+    仍不可访问就立即返回失败（V1.0.1 默认路径，保留盘符）。
+
+    ``dismount_enabled=True`` 时额外尝试一次 ``mountvol <盘符>: /D``（V1.0 行为）。
+    实测在濒死设备上它会把盘符删掉、探测变成 ``ERROR_FILE_NOT_FOUND(2)``，
+    只能靠人工拔插恢复，因此 V1.0.1 默认关闭，需 ``--mountvol-reset`` 显式启用。
 
     allow_internal 只应由调用方在确认该 InstanceID 属于 USB 设备链时设为 True
     （用于 UASP 设备的 SCSI\\Disk 节点）；默认拒绝内置盘。
@@ -1013,6 +1018,7 @@ def soft_reset(
             "dismounted": False,
             "dismount_at": None,
             "mountvol_ok": None,
+            "denied_at": None,
         }
 
         def on_poll(attempt: int, result: dict, elapsed: float) -> bool | None:
@@ -1037,40 +1043,55 @@ def soft_reset(
                 state["ad_streak"] += 1
             else:
                 state["ad_streak"] = 0
-            # 连续 ACCESS_DENIED：旧挂载点卡死，mountvol /D 一次即可。
-            if (
-                not state["dismounted"]
-                and target_letter
-                and state["ad_streak"] >= _ACCESS_DENIED_STREAK
-            ):
-                state["dismounted"] = True
-                state["dismount_at"] = elapsed
-                eventlog.warn(
-                    "RESET_MOUNTVOL",
-                    "连续 ERROR_ACCESS_DENIED，强制卸载旧挂载点",
-                    letter=target_letter,
-                    cmd=f"mountvol {target_letter}: /D",
-                    attempt=attempt,
-                    elapsed_s=round(elapsed, 2),
-                )
-                try:
-                    mount_ok, mount_msg = dismount_fn(target_letter)
-                except Exception as exc:  # 卸载失败不能打断复位流程
-                    mount_ok, mount_msg = False, f"{type(exc).__name__}: {exc}"
-                    eventlog.exception(
-                        "RESET_MOUNTVOL", exc, "mountvol 调用异常",
-                        letter=target_letter,
-                    )
-                state["mountvol_ok"] = bool(mount_ok)
-                if mount_msg and not mount_ok:
+            # 连续 ACCESS_DENIED：旧挂载点卡死。
+            # V1.0.1 默认不动挂载点（mountvol /D 会删掉盘符，濒死设备只能靠物理
+            # 拔插重新枚举，等于把“假死”变成“盘符消失”），只快速失败转人工；
+            # 显式 --mountvol-reset 时才按 V1.0 行为强制卸载一次。
+            if state["ad_streak"] >= _ACCESS_DENIED_STREAK:
+                if dismount_enabled and target_letter and not state["dismounted"]:
+                    state["dismounted"] = True
+                    state["dismount_at"] = elapsed
                     eventlog.warn(
-                        "RESET_MOUNTVOL", "mountvol 未成功",
-                        letter=target_letter, detail=str(mount_msg)[:300],
+                        "RESET_MOUNTVOL",
+                        "连续 ERROR_ACCESS_DENIED，强制卸载旧挂载点",
+                        letter=target_letter,
+                        cmd=f"mountvol {target_letter}: /D",
+                        attempt=attempt,
+                        elapsed_s=round(elapsed, 2),
                     )
-            # mountvol 之后只再给 5 秒；仍 ACCESS_DENIED 就立即降级人工拔插。
+                    try:
+                        mount_ok, mount_msg = dismount_fn(target_letter)
+                    except Exception as exc:  # 卸载失败不能打断复位流程
+                        mount_ok, mount_msg = False, f"{type(exc).__name__}: {exc}"
+                        eventlog.exception(
+                            "RESET_MOUNTVOL", exc, "mountvol 调用异常",
+                            letter=target_letter,
+                        )
+                    state["mountvol_ok"] = bool(mount_ok)
+                    if mount_msg and not mount_ok:
+                        eventlog.warn(
+                            "RESET_MOUNTVOL", "mountvol 未成功",
+                            letter=target_letter, detail=str(mount_msg)[:300],
+                        )
+                elif state["denied_at"] is None:
+                    state["denied_at"] = elapsed
+                    eventlog.warn(
+                        "RESET_DENIED",
+                        "连续 ERROR_ACCESS_DENIED：旧挂载点死锁，未执行 mountvol",
+                        letter=target_letter,
+                        attempt=attempt,
+                        elapsed_s=round(elapsed, 2),
+                        hint="保留盘符；需要强制卸载请加 --mountvol-reset",
+                    )
+            # mountvol / 死锁判定之后只再给 5 秒；仍不可访问就立即降级人工拔插。
             if (
                 state["dismount_at"] is not None
                 and (elapsed - state["dismount_at"]) >= _MOUNTVOL_GRACE_S
+            ):
+                return False
+            if (
+                state["denied_at"] is not None
+                and (elapsed - state["denied_at"]) >= _MOUNTVOL_GRACE_S
             ):
                 return False
             return None
@@ -1116,6 +1137,31 @@ def soft_reset(
                 f"{message}；连续 ERROR_ACCESS_DENIED，已执行 "
                 f"mountvol {target_letter}: /D 强制卸载旧挂载点，但 "
                 f"{_MOUNTVOL_GRACE_S:g}s 内仍无法访问（{detail}），立即降级人工拔插",
+                target,
+                poll_attempts=ready.attempts,
+                poll_elapsed_s=ready.elapsed_s,
+                last_probe=ready.last,
+            )
+        if state["denied_at"] is not None:
+            # V1.0.1 默认路径：连续 ACCESS_DENIED 但**没有**动挂载点。
+            eventlog.error(
+                "RESET_FAIL",
+                "连续 ACCESS_DENIED（旧挂载点死锁），未执行 mountvol，立即降级人工拔插",
+                method=method, attempts=ready.attempts,
+                elapsed_s=round(ready.elapsed_s, 2),
+                mountvol=False,
+                mount_deadlock=True,
+                letter=target_letter,
+                last_winerror=(ready.last or {}).get("winerror"),
+                last_probe_method=(ready.last or {}).get("method"),
+                fallback="已降级为人工拔插提示",
+            )
+            return ResetResult(
+                False, method,
+                f"{message}；连续 ERROR_ACCESS_DENIED(5)，旧卷挂载点已死锁。"
+                f"为避免删除盘符，未执行 mountvol（需要时加 --mountvol-reset），"
+                f"{_MOUNTVOL_GRACE_S:g}s 内仍无法访问（{detail}），"
+                f"立即降级人工拔插——这类设备通常只有物理断电/拔插才能恢复。",
                 target,
                 poll_attempts=ready.attempts,
                 poll_elapsed_s=ready.elapsed_s,

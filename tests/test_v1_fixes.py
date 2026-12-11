@@ -78,6 +78,7 @@ class TestAccessDeniedFastFail(unittest.TestCase):
                 allow_internal=True,
                 probe=self._probe_ad,
                 dismount=fake_dismount,
+                dismount_enabled=True,
             )
             elapsed = time.monotonic() - began
         self.assertFalse(result.ok)
@@ -99,6 +100,7 @@ class TestAccessDeniedFastFail(unittest.TestCase):
                 instance_id="USBSTOR\\DISK", allow_internal=True,
                 probe=self._probe_ad,
                 dismount=lambda letter: (calls.append(letter), (True, "ok"))[1],
+                dismount_enabled=True,
             )
         self.assertEqual(calls, ["E"])
 
@@ -120,6 +122,7 @@ class TestAccessDeniedFastFail(unittest.TestCase):
                 instance_id="USBSTOR\\DISK", allow_internal=True,
                 probe=probe,
                 dismount=lambda letter: (calls.append(letter), (True, "ok"))[1],
+                dismount_enabled=True,
             )
         self.assertTrue(result.ok)
         self.assertEqual(calls, ["E"])

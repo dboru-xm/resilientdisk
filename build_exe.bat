@@ -27,6 +27,11 @@ echo [1/5] Using local dependencies in vendor\
 set "PYTHONPATH=%~dp0vendor"
 
 :deps_ready
+if not exist "fix_drive_letter.bat" (
+    echo [ERROR] fix_drive_letter.bat is missing from the project root.
+    echo         It must ship next to resilientdisk.exe for ghost drive-letter repair.
+    goto :fail
+)
 echo [3/5] Cleaning old build outputs ...
 if exist "build" rmdir /s /q "build"
 if exist "dist" rmdir /s /q "dist"
@@ -52,9 +57,14 @@ echo [4/5] Running PyInstaller (onedir, no UPX, version resource) ...
     run_resilientdisk.py
 if errorlevel 1 goto :fail
 
-rem Ship README/LICENSE next to the exe so a zipped folder is self-contained.
+rem Ship README/LICENSE/fix_drive_letter.bat next to the exe so a zipped folder is self-contained.
 if exist "README.md" copy /y "README.md" "dist\resilientdisk\README.md" >nul
 if exist "LICENSE" copy /y "LICENSE" "dist\resilientdisk\LICENSE" >nul
+copy /y "fix_drive_letter.bat" "dist\resilientdisk\fix_drive_letter.bat" >nul
+if not exist "dist\resilientdisk\fix_drive_letter.bat" (
+    echo [ERROR] failed to copy fix_drive_letter.bat into dist\resilientdisk\
+    goto :fail
+)
 
 if /I "%~1"=="--skip-smoke" goto :ok
 

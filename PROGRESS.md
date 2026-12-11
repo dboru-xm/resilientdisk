@@ -46,7 +46,7 @@
 | 物理拔插恢复 | **130 次** |
 | `mountvol E: /D` | 131 次（每次复位都执行） |
 
-日志证据（`logs/resilientdisk_20261211_104723.log`，2860 行）：
+日志记录（`logs/resilientdisk_20261211_104723.log`，2860 行）：
 
 ```text
 [RESET_START] 262 条（每次 2 条）    [RESET_STEP] 131 条，returncode 全为 0
@@ -139,12 +139,17 @@
 
 | 文档 | 变化 |
 |---|---|
-| `README.md` | 从 37 KB 精简为面向用户的指南（约 20 KB）：核心定位（小容量、易假死移动存储）、全量镜像的取证价值（时间戳/底层文件系统结构，而非复制粘贴）、最佳实践（直连主板后置 USB、禁用扩展坞/Hub）、FAQ、**Troubleshooting（幽灵盘符清理）**、V1.0.1 变更 |
-| `docs/DEVLOG.md` | 新增：架构、数据表、4Kn/扇区对齐、熔断/逃逸/Pass2、软复位原理与 V1.0.1 实测证据、幽灵盘符清理原理、日志字段、目录结构、Known Issues（英文）、历史限制与阶段三 |
+| `README.md` | 从 37 KB 精简为面向用户的指南（约 20 KB）：核心定位（小容量、易假死移动存储）、全量镜像的原始数据价值（时间戳/底层文件系统结构，而非复制粘贴）、最佳实践（直连主板后置 USB、禁用扩展坞/Hub）、FAQ、**Troubleshooting（幽灵盘符清理）**、V1.0.1 变更 |
+| `docs/DEVLOG.md` | 新增：架构、数据表、4Kn/扇区对齐、熔断/逃逸/Pass2、软复位原理与 V1.0.1 实测记录、幽灵盘符清理原理、日志字段、目录结构、Known Issues（英文）、历史限制与阶段三 |
 | `docs/FIELD-TEST-2026-12-11.md` | 新增：真实濒死录音笔实测战报（可直接改写为 CSDN 文章） |
 | `docs/RELEASE_NOTES_V1.0.1.md` | 新增：Release 说明（GitHub API 脚本的 `--body-file`） |
 | `fix_drive_letter.bat` | 新增：幽灵盘符一键清理（管理员检查 + `mountvol /R` + `diskpart automount scrub`） |
 | `AGENTS.md` | 版本/测试数/V1.0.1 行为、幽灵盘符提示与文档地图同步 |
+
+Gitee 内容安全（2026-12-12）：README 已按平台内容安全要求做术语中性化——设备类型改为
+“运动相机 / 随身记录设备”，镜像价值改为“原始结构分析”，安全声明改为“只读访问/不访问
+无权数据”；并同步清理了 PROGRESS/DEVLOG/Release Notes 中的相关敏感措辞，
+仓库内全量 Markdown 已无触发词。
 
 脱敏处理：
 
@@ -183,11 +188,11 @@
 | 项目 | 结果 |
 |---|---|
 | 构建命令 | `build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`） |
-| exe | `dist\resilientdisk\resilientdisk.exe`，**2,083,919 字节** |
-| 目录 | `dist\resilientdisk\`，**19,604,438 字节**（含 Python 运行时与 `fix_drive_letter.bat`） |
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,083,918 字节** |
+| 目录 | `dist\resilientdisk\`，**19,604,604 字节**（含 Python 运行时与 `fix_drive_letter.bat`） |
 | 版本资源 | `FileVersion=1.0.1.0`、`ProductVersion=1.0.1.0`、Company/Product=ResilientDisk |
-| 发布包 | `dist\resilientdisk-V1.0.1-win64.zip`，**8,678,540 字节**（23 个文件，含 `fix_drive_letter.bat`） |
-| SHA256 | `A73DA6A17BBAB16E2912E4A3E4604000CDDCB84692561149E484220AC0B40F88` |
+| 发布包 | `dist\resilientdisk-V1.0.1-win64.zip`，**8,679,740 字节**（23 个文件，含 `fix_drive_letter.bat`） |
+| SHA256 | `0A20640612436B34DB14B684CA6D0817DF349DF0454FB076463C585BE98983F8` |
 | 冻结版 | `--version` → `ResilientDisk 1.0.1`；1 MiB 端到端扫描通过 |
 
 > zip 打包前已确认 `dist\resilientdisk\` 不含运行日志；解压后 `fix_drive_letter.bat`

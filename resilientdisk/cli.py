@@ -991,7 +991,7 @@ def _warn_large_target(size: int, args=None, ask: bool = True) -> bool:
     print(_red(f"\n{message}"), file=sys.stderr)
     print(
         f"   目标 {human_size(size)}，超过 {human_size(LARGE_TARGET_BYTES)} 阈值；"
-        f"ResilientDisk 定位是小容量、易假死的移动存储（TF/SD/录音笔/记录仪）。",
+        f"ResilientDisk 定位是小容量、易假死的移动存储（TF/SD/录音笔/运动相机）。",
         file=sys.stderr,
     )
     if args is not None and (

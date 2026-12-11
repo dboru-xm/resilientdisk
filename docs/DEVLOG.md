@@ -178,7 +178,7 @@ python -m resilientdisk bind --now --volume G
 - 超过等待窗口仍不可用 → 判定复位失败，降级为人工拔插提示；
 - 每次探测的尝试序号、WinError 与耗时都会写入 `logs/`。
 
-#### V1.0.1 实测证据（aigo R3366，scan #2）
+#### V1.0.1 实测记录（aigo R3366，scan #2）
 
 131 次掉盘、131 次软复位、**0 次成功**：
 

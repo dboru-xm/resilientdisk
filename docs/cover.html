@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>ResilientDisk · 封面</title>
+<style>
+  :root{
+    --bg:#04060b;
+    --cyan:#5fd4ff;
+    --teal:#20e3b2;
+    --amber:#ffb020;
+    --red:#ff3b5c;
+    --ink:#eaf9ff;
+    --muted:#7fa6c0;
+  }
+
+  *{box-sizing:border-box;}
+
+  html,body{
+    width:1200px;
+    height:675px;
+    margin:0;
+    padding:0;
+    overflow:hidden;
+    background:var(--bg);
+  }
+
+  body{
+    position:relative;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    padding-bottom:12px;
+    color:var(--ink);
+    font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",Arial,sans-serif;
+    background:
+      radial-gradient(circle at 50% 38%, rgba(0,170,255,.20) 0%, rgba(0,110,220,.10) 28%, transparent 58%),
+      radial-gradient(circle at 16% 88%, rgba(0,140,255,.14) 0%, transparent 42%),
+      radial-gradient(circle at 86% 12%, rgba(96,42,255,.13) 0%, transparent 40%),
+      radial-gradient(circle at 72% 78%, rgba(0,255,200,.06) 0%, transparent 35%),
+      #04060b;
+    background-repeat:no-repeat;
+  }
+
+  /* 背景网格与扫描线 */
+  body::before{
+    content:"";
+    position:absolute;
+    inset:0;
+    background-image:
+      linear-gradient(rgba(95,212,255,.055) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(95,212,255,.055) 1px, transparent 1px);
+    background-size:60px 60px, 60px 60px;
+    mask-image:radial-gradient(circle at 50% 45%, rgba(0,0,0,.85) 0%, transparent 72%);
+    -webkit-mask-image:radial-gradient(circle at 50% 45%, rgba(0,0,0,.85) 0%, transparent 72%);
+    pointer-events:none;
+  }
+
+  body::after{
+    content:"";
+    position:absolute;
+    inset:0;
+    background:repeating-linear-gradient(
+      180deg,
+      rgba(255,255,255,.028) 0px,
+      rgba(255,255,255,.028) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+    opacity:.45;
+    pointer-events:none;
+  }
+
+  .corner{
+    position:absolute;
+    top:30px;
+    z-index:3;
+    display:flex;
+    align-items:center;
+    gap:10px;
+    font-family:"Consolas","Cascadia Mono",monospace;
+    font-size:12px;
+    letter-spacing:.22em;
+    color:var(--muted);
+    text-transform:uppercase;
+  }
+  .corner.left{left:38px;}
+  .corner.right{right:38px;}
+
+  .pill{
+    padding:6px 12px 5px;
+    border:1px solid rgba(95,212,255,.30);
+    border-radius:999px;
+    background:rgba(8,20,34,.55);
+    color:#bfe9ff;
+    letter-spacing:.16em;
+    box-shadow:0 0 18px rgba(0,140,255,.10) inset;
+  }
+
+  .corner.right .dot{
+    width:6px;height:6px;border-radius:50%;
+    background:var(--teal);
+    box-shadow:0 0 10px rgba(32,227,178,.85);
+  }
+
+  .hero{
+    position:relative;
+    z-index:2;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    text-align:center;
+    transform:translateY(-4px);
+  }
+
+  .eyebrow{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    margin-bottom:22px;
+    font-family:"Consolas","Cascadia Mono",monospace;
+    font-size:12px;
+    letter-spacing:.38em;
+    color:rgba(95,212,255,.78);
+    text-transform:uppercase;
+  }
+  .eyebrow::before,
+  .eyebrow::after{
+    content:"";
+    width:46px;
+    height:1px;
+    background:linear-gradient(90deg, transparent, rgba(95,212,255,.55));
+  }
+  .eyebrow::after{
+    background:linear-gradient(90deg, rgba(95,212,255,.55), transparent);
+  }
+
+  h1{
+    margin:0;
+    font-size:132px;
+    line-height:1;
+    font-weight:800;
+    letter-spacing:-.025em;
+    background:linear-gradient(180deg, #ffffff 0%, #d7f3ff 42%, #7fd8ff 100%);
+    -webkit-background-clip:text;
+    background-clip:text;
+    color:transparent;
+    filter:
+      drop-shadow(0 0 8px rgba(120,220,255,.55))
+      drop-shadow(0 0 26px rgba(0,150,255,.42))
+      drop-shadow(0 0 70px rgba(0,110,255,.30));
+  }
+
+  .subtitle{
+    margin-top:24px;
+    font-size:22px;
+    font-weight:400;
+    letter-spacing:.14em;
+    color:#a9cbe2;
+    white-space:nowrap;
+  }
+  .subtitle .dot{
+    margin:0 10px;
+    color:rgba(95,212,255,.55);
+  }
+  .subtitle .hot{
+    color:#ff6b7f;
+    font-weight:600;
+    text-shadow:0 0 12px rgba(255,59,92,.55), 0 0 34px rgba(255,59,92,.25);
+  }
+
+  .chips{
+    display:flex;
+    gap:10px;
+    margin-top:30px;
+  }
+  .chip{
+    padding:7px 14px 6px;
+    border:1px solid rgba(95,212,255,.22);
+    border-radius:6px;
+    background:rgba(9,22,36,.55);
+    color:#8fc4e0;
+    font-family:"Consolas","Cascadia Mono",monospace;
+    font-size:11px;
+    letter-spacing:.18em;
+    text-transform:uppercase;
+  }
+  .chip strong{color:#d9f4ff;font-weight:600;}
+
+  /* 底部一维条带 */
+  .strip{
+    position:absolute;
+    left:0;
+    right:0;
+    bottom:0;
+    z-index:2;
+    height:166px;
+    overflow:hidden;
+  }
+
+  .strip-head{
+    position:absolute;
+    left:40px;
+    right:40px;
+    top:6px;
+    z-index:4;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    font-family:"Consolas","Cascadia Mono",monospace;
+    font-size:11px;
+    letter-spacing:.18em;
+    color:rgba(127,166,192,.85);
+    text-transform:uppercase;
+  }
+  .strip-head .left,
+  .strip-head .right{
+    display:flex;
+    align-items:center;
+    gap:18px;
+  }
+  .legend{
+    display:flex;
+    align-items:center;
+    gap:8px;
+  }
+  .swatch{
+    width:14px;
+    height:5px;
+    border-radius:1px;
+    display:inline-block;
+  }
+  .swatch.healthy{background:#20e3b2;box-shadow:0 0 10px rgba(32,227,178,.55);}
+  .swatch.slow{background:#ffb020;box-shadow:0 0 10px rgba(255,176,32,.55);}
+  .swatch.bad{background:#ff3b5c;box-shadow:0 0 12px rgba(255,59,92,.75);}
+
+  .strip canvas{
+    position:absolute;
+    left:0;
+    bottom:0;
+    display:block;
+    width:1200px;
+    height:126px;
+  }
+
+  /* 让条带顶部融入背景，两端渐隐 */
+  .strip::after{
+    content:"";
+    position:absolute;
+    inset:0;
+    background:
+      linear-gradient(180deg, #04060b 0%, rgba(4,6,11,.82) 16%, rgba(4,6,11,0) 44%),
+      linear-gradient(90deg, #04060b 0%, rgba(4,6,11,0) 7%, rgba(4,6,11,0) 93%, #04060b 100%);
+    pointer-events:none;
+  }
+
+  .strip-foot{
+    position:absolute;
+    left:40px;
+    right:40px;
+    bottom:10px;
+    z-index:3;
+    display:flex;
+    justify-content:space-between;
+    font-family:"Consolas","Cascadia Mono",monospace;
+    font-size:10px;
+    letter-spacing:.16em;
+    color:rgba(127,166,192,.55);
+    text-transform:uppercase;
+  }
+</style>
+</head>
+<body>
+
+  <div class="corner left">
+    <span class="pill">V1.0.1</span>
+    <span>RESILIENT IMAGING</span>
+  </div>
+  <div class="corner right">
+    <span class="dot"></span>
+    <span>WINDOWS · READ-ONLY</span>
+  </div>
+
+  <main class="hero">
+    <div class="eyebrow">Gentle Rescue · Block-to-File Analysis</div>
+    <h1>ResilientDisk</h1>
+    <div class="subtitle">
+      极限温柔抢救<span class="dot">·</span><span class="hot">131次掉盘</span><span class="dot">·</span>开源数据恢复工具
+    </div>
+    <div class="chips">
+      <span class="chip"><strong>512K</strong> gentle block</span>
+      <span class="chip"><strong>131</strong> lost-device events</span>
+      <span class="chip"><strong>0</strong> writes to source</span>
+    </div>
+  </main>
+
+  <section class="strip" aria-label="一维坏块条带图">
+    <div class="strip-head">
+      <div class="left">
+        <span>LBA →</span>
+        <span>14.9 GiB · FAT32</span>
+      </div>
+      <div class="right">
+        <span class="legend"><i class="swatch healthy"></i>健康</span>
+        <span class="legend"><i class="swatch slow"></i>慢块</span>
+        <span class="legend"><i class="swatch bad"></i>坏块</span>
+      </div>
+    </div>
+
+    <canvas id="strip" width="1200" height="126"></canvas>
+
+    <div class="strip-foot">
+      <span>OFFSET 0</span>
+      <span>READ-ONLY · BAD BLOCKS ZERO-FILLED</span>
+      <span>OFFSET 16,007,561,216</span>
+    </div>
+  </section>
+
+<script>
+(function () {
+  "use strict";
+
+  const canvas = document.getElementById("strip");
+  const W = 1200;
+  const H = 126;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = W + "px";
+  canvas.style.height = H + "px";
+
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  // 固定种子，保证每次打开截图都一致
+  let seed = 20261212;
+  function rnd() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+
+  // 主条带：一整排细长条，红绿相间，模拟“健康→慢块→坏块塌陷”
+  const stripTop = 20;
+  const stripH = 58;
+
+  // 损坏区：前段较健康，中段开始出现坏块，后段成片塌陷
+  function damageAt(t) {
+    if (t < 0.18) return 0.02;
+    if (t < 0.40) return 0.06 + (t - 0.18) * 0.35;
+    if (t < 0.56) return 0.55;
+    if (t < 0.66) return 0.30;
+    if (t < 0.90) return 0.72;
+    return 0.88;
+  }
+
+  let x = 0;
+  while (x < W) {
+    const w = 2.2 + rnd() * 6.4;
+    const t = x / W;
+    const damage = damageAt(t);
+    const r = rnd();
+
+    let color;
+    let alpha;
+    if (r < damage * 0.62) {
+      color = "#ff3b5c";
+      alpha = 0.72 + rnd() * 0.28;
+    } else if (r < damage * 0.62 + damage * 0.30 + 0.035) {
+      color = "#ffb020";
+      alpha = 0.62 + rnd() * 0.25;
+    } else {
+      color = "#20e3b2";
+      alpha = 0.16 + rnd() * 0.34;
+    }
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color === "#ff3b5c"
+      ? "rgba(255,59,92,.85)"
+      : color === "#ffb020"
+        ? "rgba(255,176,32,.55)"
+        : "rgba(32,227,178,.35)";
+    ctx.shadowBlur = color === "#ff3b5c" ? 9 : 4;
+    ctx.fillRect(x, stripTop, Math.max(1, w - 1.15), stripH);
+    x += w;
+  }
+
+  // 底部：更暗的“坏块尖峰”条形层，增加条带的纵深
+  const barsBase = 122;
+  const barsMax = 30;
+  ctx.shadowBlur = 0;
+  x = 0;
+  while (x < W) {
+    const w = 2.4 + rnd() * 4.6;
+    const t = x / W;
+    const damage = damageAt(t);
+    const spike = Math.pow(rnd(), 1.6);
+    const height = 3 + spike * (6 + damage * barsMax);
+
+    let color;
+    let alpha;
+    if (rnd() < damage * 0.55) {
+      color = "#ff3b5c";
+      alpha = 0.22 + rnd() * 0.30;
+    } else {
+      color = "#4fd8ff";
+      alpha = 0.08 + rnd() * 0.16;
+    }
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fillRect(x, barsBase - height, Math.max(1, w - 1.2), height);
+    x += w;
+  }
+
+  // 基线 + 刻度
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "rgba(95,212,255,.20)";
+  ctx.fillRect(0, barsBase + 1, W, 1);
+
+  ctx.fillStyle = "rgba(127,166,192,.32)";
+  for (let gx = 0; gx <= W; gx += 100) {
+    ctx.fillRect(gx, stripTop - 6, 1, 5);
+  }
+
+  // 主条带底部一条细线，让“条”更像磁盘区块
+  ctx.fillStyle = "rgba(95,212,255,.14)";
+  ctx.fillRect(0, stripTop + stripH, W, 1);
+})();
+</script>
+</body>
+</html>

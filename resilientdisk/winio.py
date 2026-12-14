@@ -93,6 +93,7 @@ if IS_WINDOWS:
 
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
 
     _kernel32.CreateFileW.argtypes = [
         _w.LPCWSTR, _w.DWORD, _w.DWORD, ctypes.c_void_p, _w.DWORD, _w.DWORD, _w.HANDLE
@@ -148,6 +149,9 @@ if IS_WINDOWS:
     _kernel32.GetLastError.restype = _w.DWORD
 
     _shell32.IsUserAnAdmin.restype = _w.BOOL
+    # GetSystemMetrics(SM_CLEANBOOT=67)：0=正常启动，1=安全模式，2=带网络的安全模式。
+    _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _user32.GetSystemMetrics.restype = ctypes.c_int
 
 
 class OVERLAPPED(ctypes.Structure):
@@ -173,6 +177,29 @@ def is_admin() -> bool:
         return bool(_shell32.IsUserAnAdmin())
     except OSError:
         return False
+
+
+def is_safe_mode() -> bool:
+    """当前 Windows 是否运行在安全模式（含“带网络的安全模式”）。
+
+    安全模式是执行 ``mountvol /R`` 等“清理幽灵盘符”操作的安全窗口：
+    此时没有其他程序占用卷挂载点，清理后重启即可恢复干净状态。
+    非 Windows / 查询失败一律返回 False（宁可不清理，也不误删挂载点）。
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        # SM_CLEANBOOT = 67：0 正常，1 安全模式，2 带网络的安全模式
+        return int(_get_system_metrics(67)) != 0
+    except OSError:  # pragma: no cover - 极少数系统
+        return False
+
+
+def _get_system_metrics(index: int) -> int:
+    """GetSystemMetrics 的薄封装（单独抽出来便于测试注入）。"""
+    if not IS_WINDOWS:
+        return 0
+    return int(_user32.GetSystemMetrics(int(index)))
 
 
 def last_error() -> int:
@@ -685,28 +712,69 @@ def read_overlapped(handle, size: int, offset: int, timeout_s: float, cache: "IO
             close_handle(event)
 
 
-def _health_result(ok: bool, method: str, winerror: int | None = None, message: str = "") -> dict:
-    return {"ok": bool(ok), "method": method, "winerror": winerror, "message": message}
+def _health_result(
+    ok: bool,
+    method: str,
+    winerror: int | None = None,
+    message: str = "",
+    **extra,
+) -> dict:
+    """健康检查结果。``online`` 是 v1.1.0 新增的“设备是否还在系统里”判据。
+
+    * ``ok``：卷当前是否可用（CHECK_VERIFY 通过，或 LBA 0 能读出来）；
+    * ``online``：盘符仍在 **且** 至少有一项真实探测成功（CHECK_VERIFY 或 LBA 0）。
+      扫描层只用这个字段区分“严重坏区”与“设备掉线”；
+    * ``verified``：是否真的做了系统级探测（镜像/测试桩的默认健康检查为 False）。
+    """
+    result = {
+        "ok": bool(ok),
+        "online": bool(ok),
+        "verified": True,
+        "method": method,
+        "winerror": winerror,
+        "message": message,
+    }
+    result.update(extra)
+    return result
 
 
 def check_volume_ready(path: str, timeout_s: float = 2.0) -> dict:
-    """卷/磁盘健康检查：确认设备仍在、介质仍可访问。
+    """卷/磁盘健康检查：确认设备是否还在系统里、介质是否仍可访问。
 
-    这是“假死挂载”熔断的核心：Windows 有时保留盘符，但卷已经变成不可用，
-    所有 ReadFile 都失败。仅靠 GetLogicalDrives() 无法发现，必须重新
-    CreateFile 并发送 IOCTL_STORAGE_CHECK_VERIFY；如果驱动不支持该 IOCTL，
-    退化为读取 LBA 0。
+    v1.1.0 关键修复（实测 131 次掉盘假死的根因）：
 
-    返回 {"ok", "method", "winerror", "message"}。
+    旧实现一旦 ``IOCTL_STORAGE_CHECK_VERIFY`` 返回非“驱动不支持”的错误
+    （实测 ``ERROR_ACCESS_DENIED(5)``）就直接判定 ``ok=False``，**根本不读 LBA 0**。
+    于是“卷句柄死锁、但设备仍在、LBA 0 还能读”的散点坏区被误判成掉盘，
+    扫描引擎直接熔断，逃逸与 Pass 2 永远没有机会执行。
+
+    新语义：无论 CHECK_VERIFY 成功还是失败，都**额外**尝试读取 LBA 0；
+    只要“盘符还在 + 任一真实探测成功”，``online=True``（设备在线，只是有严重坏区）；
+    只有盘符消失，或 CHECK_VERIFY 与 LBA 0 全部失败，才 ``online=False``（真掉盘）。
+
+    返回字段::
+
+        ok, online, verified, method, winerror, message,
+        drive_letter, check_verify_ok, check_verify_winerror,
+        lba0_ok, lba0_winerror
     """
     if not IS_WINDOWS:
-        return _health_result(False, "unsupported", None, "仅支持 Windows")
+        return _health_result(
+            False, "unsupported", None, "仅支持 Windows", online=False, verified=False
+        )
 
     letter = None
     if path.startswith("\\\\.\\") and len(path) >= 6 and path[4].isalpha() and path[5] == ":":
         letter = path[4].upper()
-    if letter and not drive_letter_present(letter):
-        return _health_result(False, "drive_letter", ERROR_FILE_NOT_FOUND, "盘符已消失")
+
+    letter_present: bool | None = None
+    if letter:
+        letter_present = drive_letter_present(letter)
+        if not letter_present:
+            return _health_result(
+                False, "drive_letter", ERROR_FILE_NOT_FOUND, "盘符已消失",
+                online=False, drive_letter=False,
+            )
 
     handle = None
     open_error: OSError | None = None
@@ -720,37 +788,79 @@ def check_volume_ready(path: str, timeout_s: float = 2.0) -> dict:
     if handle is None:
         code = getattr(open_error, "winerror", None) or getattr(open_error, "errno", None)
         message = str(open_error) if open_error else "无法打开设备"
-        return _health_result(False, "open", int(code) if code else None, message)
+        # 盘符还在、但句柄打不开：可能是假死挂载，也可能是权限问题；
+        # 不再直接熔断，交给下面的 LBA 0 / 调用方判断。
+        return _health_result(
+            False, "open", int(code) if code else None, message,
+            online=False, drive_letter=letter_present,
+        )
 
+    check_verify_ok: bool | None = None
+    check_verify_error: int | None = None
+    check_verify_message = ""
     try:
         try:
             device_io_control(handle, IOCTL_STORAGE_CHECK_VERIFY, None, 0)
-            return _health_result(True, "check_verify")
+            check_verify_ok = True
         except OSError as exc:
-            code = int(getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0)
-            # 驱动不支持 CHECK_VERIFY 时才退化为读 LBA 0；其余失败按“卷不可用”处理。
-            if code not in (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER):
-                return _health_result(False, "check_verify", code, str(exc))
+            check_verify_ok = False
+            check_verify_error = int(
+                getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0
+            ) or None
+            check_verify_message = str(exc)
     finally:
         close_handle(handle)
 
-    # LBA 0 兜底：使用短超时、整扇区读取。
+    # LBA 0 探测：无论 CHECK_VERIFY 结果如何都执行一次（短超时、整扇区）。
+    lba0_ok: bool | None = None
+    lba0_error: int | None = None
+    lba0_message = ""
     try:
         lba_handle = open_for_ioctl(path, access=GENERIC_READ, flags=FILE_FLAG_OVERLAPPED)
     except OSError as exc:
-        code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
-        return _health_result(False, "lba0_open", int(code) if code else None, str(exc))
-    try:
-        sector = get_sector_size(lba_handle, path if path.startswith("\\\\.\\") else None) or 512
+        lba0_ok = False
+        lba0_error = int(
+            getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0
+        ) or None
+        lba0_message = str(exc)
+    else:
         try:
-            data = read_overlapped(lba_handle, int(sector), 0, max(0.5, float(timeout_s)))
-        except TimeoutError as exc:
-            return _health_result(False, "lba0", None, str(exc))
-        except OSError as exc:
-            code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
-            return _health_result(False, "lba0", int(code) if code else None, str(exc))
-        if len(data) != int(sector):
-            return _health_result(False, "lba0", None, f"LBA 0 短读: {len(data)} / {sector}")
-        return _health_result(True, "lba0")
-    finally:
-        close_handle(lba_handle)
+            sector = get_sector_size(
+                lba_handle, path if path.startswith("\\\\.\\") else None
+            ) or 512
+            try:
+                data = read_overlapped(
+                    lba_handle, int(sector), 0, max(0.5, float(timeout_s))
+                )
+                lba0_ok = len(data) == int(sector)
+                if not lba0_ok:
+                    lba0_message = f"LBA 0 短读: {len(data)} / {sector}"
+            except TimeoutError as exc:
+                lba0_ok = False
+                lba0_message = str(exc)
+            except OSError as exc:
+                lba0_ok = False
+                lba0_error = int(
+                    getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0
+                ) or None
+                lba0_message = str(exc)
+        finally:
+            close_handle(lba_handle)
+
+    online = bool(letter_present is not False and (check_verify_ok or lba0_ok))
+    ok = online
+    method = "check_verify" if check_verify_ok else ("lba0" if lba0_ok else "check_verify")
+    winerror = None if ok else (check_verify_error or lba0_error)
+    if ok:
+        message = ""
+    else:
+        message = check_verify_message or lba0_message or "CHECK_VERIFY 与 LBA 0 均失败"
+    return _health_result(
+        ok, method, winerror, message,
+        online=online,
+        drive_letter=letter_present,
+        check_verify_ok=check_verify_ok,
+        check_verify_winerror=check_verify_error,
+        lba0_ok=lba0_ok,
+        lba0_winerror=lba0_error,
+    )

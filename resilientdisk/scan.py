@@ -100,11 +100,17 @@ class ScanConfig:
     escape_step: int = 1 << 20
     escape_max_step: int = 32 << 20
     probe_size: int = 4096
+    # v1.1.0：连续失败后健康检查确认“设备仍在线”时，立刻按该步长跳跃
+    # （实测散点坏区需要直接跳过 4MB/8MB，否则会逐块重试拖死主控）。
+    forced_escape_step: int = 4 << 20
     # 掉盘熔断：连续失败 blocks 次后强制卷健康检查（IOCTL_STORAGE_CHECK_VERIFY /
     # LBA 0）；设备级错误码会立即检查。gentle 模式也保留这个检查，
     # 只是不再做“最近成功位置 4K 回读”，避免给濒死设备额外压力。
     lost_after: int = 3
     probe_timeout_s: float = 5.0
+    # 两次健康检查之间的最小间隔：Pass 2 是 4K 步长，如果每个失败块都去
+    # 打开卷做 CHECK_VERIFY，235MB 坏区会产生数万次探测，直接拖死主控。
+    health_min_interval_s: float = 5.0
     # 极限温柔模式：不做回头健康读；失败/逃逸跳跃后强制冷却
     gentle: bool = False
     cooldown_s: float = 0.0
@@ -113,6 +119,15 @@ class ScanConfig:
     rescan_step: int = 4096
     rescan_timeout_s: float = 2.0
     rescan_retries: int = 0
+    # V1.2.0：inline surgical —— 512K 失败且确认设备在线时，在失败块内临时降级到 4K。
+    # 默认关闭（opt-in），保证 V1.1.1 行为不变；处理完当前块立刻回到 block_size。
+    inline_surgical: bool = False
+    inline_surgical_step: int = 4096
+    inline_surgical_max_bytes: int = 1 << 20
+    inline_surgical_escape_after: int = 8
+    inline_surgical_fail_stop: int = 16
+    inline_surgical_pause_every: int = 0
+    inline_surgical_pause_seconds: float = 0.5
 
     def to_dict(self) -> dict:
         return {
@@ -132,14 +147,23 @@ class ScanConfig:
             "escape_step": self.escape_step,
             "escape_max_step": self.escape_max_step,
             "probe_size": self.probe_size,
+            "forced_escape_step": self.forced_escape_step,
             "lost_after": self.lost_after,
             "probe_timeout_s": self.probe_timeout_s,
+            "health_min_interval_s": self.health_min_interval_s,
             "gentle": self.gentle,
             "cooldown_s": self.cooldown_s,
             "rescan_enabled": self.rescan_enabled,
             "rescan_step": self.rescan_step,
             "rescan_timeout_s": self.rescan_timeout_s,
             "rescan_retries": self.rescan_retries,
+            "inline_surgical": self.inline_surgical,
+            "inline_surgical_step": self.inline_surgical_step,
+            "inline_surgical_max_bytes": self.inline_surgical_max_bytes,
+            "inline_surgical_escape_after": self.inline_surgical_escape_after,
+            "inline_surgical_fail_stop": self.inline_surgical_fail_stop,
+            "inline_surgical_pause_every": self.inline_surgical_pause_every,
+            "inline_surgical_pause_seconds": self.inline_surgical_pause_seconds,
         }
 
     @classmethod
@@ -186,6 +210,7 @@ class BlockResult:
     error: str
     winerror: int | None
     data: bytes | None
+    timed_out: bool = False
 
 
 class BadBlockLog:
@@ -376,6 +401,8 @@ class ScanEngine:
         self._scan_start = 0
         self._last_good_offset: int | None = None
         self._consecutive_failures = 0
+        # 用 -inf 保证开机不足 health_min_interval_s 时第一次检查也能执行。
+        self._last_health_check_at = float("-inf")
         self._bad_streak = 0
         self._samples: list[tuple[float, int]] = []
         self._active_plan: Plan | None = None
@@ -388,6 +415,10 @@ class ScanEngine:
         # 算成“扫描耗时”，也避免平均速度被冷却拖低。
         self._cooldown_total_s = 0.0
         self._bad_log = BadBlockLog(getattr(reader, "sector_size", 512))
+        # V1.2.0 inline surgical 状态（仅当前进程/当前块）
+        self._inline_block_streak = 0
+        self._inline_successes_since_pause = 0
+        self._inline_current_offset = 0
 
     # ---- 读取 -----------------------------------------------------
     def _cancel_reader(self) -> None:
@@ -417,6 +448,32 @@ class ScanEngine:
     def _io_elapsed(self, elapsed: float) -> float:
         """从墙钟耗时里扣除引擎主动冷却时间（不低于 1ms）。"""
         return max(0.001, float(elapsed) - float(self._cooldown_total_s))
+
+    def _inline_surgical_pause(self, stats: dict) -> None:
+        """inline 4K 降级期间的主动暂停：计入冷却，不计入 IO 时间/吞吐。"""
+        seconds = float(getattr(self.config, "inline_surgical_pause_seconds", 0.5) or 0.0)
+        if seconds <= 0:
+            return
+        began = time.monotonic()
+        try:
+            time.sleep(seconds)
+        finally:
+            elapsed_pause = time.monotonic() - began
+            self._cooldown_total_s += elapsed_pause
+            stats["inline_surgical_cooldown_s"] = round(
+                float(stats.get("inline_surgical_cooldown_s", 0) or 0) + elapsed_pause, 3
+            )
+
+    def _inline_surgical_eligible(self, result: BlockResult, length: int) -> bool:
+        """是否满足 inline 降级前提：opt-in、非超时、介质/设备级错误码、块大于步长。"""
+        if not bool(getattr(self.config, "inline_surgical", False)):
+            return False
+        if result.data is not None:
+            return False
+        if result.timed_out or result.winerror is None:
+            return False
+        step = max(1, int(getattr(self.config, "inline_surgical_step", 4096) or 4096))
+        return int(length) > step
 
     def _throttle(self, nbytes: int) -> None:
         rate = self.config.rate_bps
@@ -474,6 +531,7 @@ class ScanEngine:
         last_winerror: int | None = None
         duration_ms = 0
         attempts = 0
+        last_timeout = False
         attempts_limit = max(1, int(self.config.retries if retries is None else retries))
         for attempt in range(1, attempts_limit + 1):
             if self.control.stopped:
@@ -496,6 +554,7 @@ class ScanEngine:
                 duration_ms = int((time.perf_counter() - began) * 1000)
                 last_error = str(exc)
                 last_winerror = exc.winerror
+                last_timeout = bool(exc.timeout)
                 if self.control.stopped:
                     raise ScanStopped()
                 if exc.fatal:
@@ -511,7 +570,7 @@ class ScanEngine:
                         raise ScanStopped()
             except OSError as exc:
                 raise DeviceLost(offset, f"读取偏移 {offset} 时句柄失效: {exc}") from exc
-        return BlockResult("bad", duration_ms, attempts, last_error, last_winerror, None)
+        return BlockResult("bad", duration_ms, attempts, last_error, last_winerror, None, last_timeout)
 
     def _read_probe(self, offset: int, length: int) -> tuple[bytes | None, int, int | None]:
         """逃逸/健康探针：短超时、单次尝试，不写坏块表。"""
@@ -564,17 +623,18 @@ class ScanEngine:
             # 用户中断导致的读失败不是掉盘；否则健康回读失败即判定掉盘。
             return self.control.stopped
 
-    def _volume_health_check(self, offset: int, stats: dict) -> None:
-        """强制卷健康检查；失败即熔断，绝不静默逃逸。
+    def _health_check(self, offset: int, stats: dict):
+        """强制做一次卷健康检查（CHECK_VERIFY + LBA 0），返回 HealthCheck。
 
-        用重新 CreateFile + IOCTL_STORAGE_CHECK_VERIFY（或 LBA 0）确认卷是否
-        仍然可用。录音笔“盘符还在但卷不可用”的假死挂载会在这里暴露。
+        检查本身失败（抛异常）才直接熔断；``check.ok`` / ``check.online`` 的
+        语义由 :meth:`_note_failure` 解释。
         """
         if self.control.stopped:
             raise ScanStopped()
         stats["health_checks"] = int(stats.get("health_checks", 0)) + 1
+        self._last_health_check_at = time.monotonic()
         try:
-            check = self.reader.health_check(timeout_s=self._probe_timeout())
+            return self.reader.health_check(timeout_s=self._probe_timeout())
         except ScanStopped:
             raise
         except Exception as exc:
@@ -582,18 +642,6 @@ class ScanEngine:
             raise DeviceLost(
                 offset, f"卷健康检查异常（偏移 {offset}）：{exc}"
             ) from exc
-        if not check.ok:
-            self._log_lost(
-                offset, check.winerror,
-                "卷健康检查失败（疑似假死挂载）",
-                health=check.describe(),
-            )
-            raise DeviceLost(
-                offset,
-                f"连续 {self._consecutive_failures} 次读取失败，卷健康检查失败"
-                f"（{check.describe()}）；疑似假死挂载/设备掉线，已熔断暂停。"
-                f"请拔插设备后执行 resume。",
-            )
 
     def _note_failure(
         self,
@@ -601,23 +649,86 @@ class ScanEngine:
         winerror: int | None,
         stats: dict,
         deep: bool = True,
-    ) -> None:
+        check_after: int | None = None,
+        hard_immediate: bool = True,
+        force_check: bool = False,
+    ) -> str:
+        """记录一次读取失败，并决定继续 / 强制逃逸 / 熔断。
+
+        返回值：
+
+        * ``"continue"``：还没到阈值，或无法验证设备状态（镜像/测试读取器）；
+        * ``"escape"``：健康检查确认**设备仍在线**，只是遇到严重物理坏区，
+          调用方必须立刻逃逸（4MB/8MB 跳跃），并且该区间会进入 Pass 2 补扫。
+
+        只有健康检查确认设备真的离线（盘符消失，或 CHECK_VERIFY 与 LBA 0 全部
+        失败）时才抛 :class:`DeviceLost`。这样修掉了 V1.0.1 实测里的死锁：
+        散点坏区连续 3 块失败 → 旧代码直接熔断 → ``逃逸 0 B`` / ``补扫 0 B``。
+        """
         if self.control.stopped:
             raise ScanStopped()
         self._consecutive_failures += 1
         streak = self._consecutive_failures
         hard = winerror in DEVICE_HARD_WINERRORS
-        threshold = max(1, int(self.config.lost_after))
-        if not hard and streak < threshold:
-            return
+        threshold = max(1, int(check_after if check_after is not None else self.config.lost_after))
+        if not force_check and not (hard and hard_immediate) and streak < threshold:
+            return "continue"
+        # 时间节流：短时间内已经确认过设备状态，就不要反复打开卷。
+        interval = max(0.0, float(getattr(self.config, "health_min_interval_s", 5.0)))
+        if (
+            not force_check
+            and not (hard and hard_immediate)
+            and interval > 0
+            and (time.monotonic() - self._last_health_check_at) < interval
+        ):
+            return "continue"
         # 连续失败达到阈值（或设备级错误码）→ 强制健康检查。
         # 注意：gentle 模式也必须走这里，否则假死挂载会被当成坏块一路逃逸。
-        self._volume_health_check(offset, stats)
+        check = self._health_check(offset, stats)
+        verified = check.is_verified
+        online = check.is_online
         self._consecutive_failures = 0
+
+        if verified and online:
+            # 设备在线：这是严重物理坏区，不是掉盘。立刻逃逸，绝不熔断。
+            stats["health_online"] = int(stats.get("health_online", 0)) + 1
+            sector = max(1, int(getattr(self.reader, "sector_size", 512) or 512))
+            eventlog.warn(
+                "BAD_REGION", "健康检查确认设备在线：判定为物理坏区，立即逃逸（不熔断）",
+                scan_id=self.scan_id,
+                lba=int(offset) // sector,
+                offset=int(offset),
+                consecutive_failures=streak,
+                winerror=winerror,
+                winerror_name=(eventlog.winerror_name(winerror) if winerror else None),
+                health=check.describe(),
+                check_verify_ok=check.check_verify_ok,
+                lba0_ok=check.lba0_ok,
+                pass_no=self._pass,
+                next_action="escape",
+            )
+            return "escape"
+
+        if verified and online is False:
+            # 盘符消失，或 CHECK_VERIFY 与 LBA 0 全部失败：真掉盘，熔断。
+            stats["health_offline"] = int(stats.get("health_offline", 0)) + 1
+            self._log_lost(
+                offset, winerror or check.winerror,
+                "健康检查确认设备离线（盘符消失或 LBA 0 不可读）",
+                health=check.describe(),
+                failures=streak,
+            )
+            raise DeviceLost(
+                offset,
+                f"连续 {streak} 次读取失败，卷健康检查确认设备已离线"
+                f"（{check.describe()}）；疑似假死挂载/设备掉线，"
+                f"已熔断暂停，请拔插设备后执行 resume。",
+            )
+
+        # 无法验证（镜像/测试读取器）：保留 V1.0 的兜底逻辑。
+        # 温柔模式/第二轮补扫不做额外 4K 回读，避免给濒死设备主控增加压力。
         if self.config.gentle or not deep:
-            # 温柔模式/第二轮补扫：卷健康检查通过就继续，不做额外的 4K 回读，
-            # 避免给濒死设备主控增加压力。
-            return
+            return "continue"
         if not self._device_alive(offset):
             self._log_lost(
                 offset, winerror,
@@ -628,6 +739,7 @@ class ScanEngine:
                 offset,
                 f"连续读取失败，且健康位置回读也失败，判定设备已断开（偏移 {offset}）",
             )
+        return "continue"
 
     # ---- 逃逸 -----------------------------------------------------
     def _record_escape(
@@ -689,11 +801,17 @@ class ScanEngine:
         region_index: int,
         start: int,
         stats: dict,
+        first_step: int | None = None,
     ) -> int:
-        """从 start 开始跳跃探测；返回逃离坏区后的下一个偏移。"""
+        """从 start 开始跳跃探测；返回逃离坏区后的下一个偏移。
+
+        ``first_step`` 用于“健康检查确认在线后的强制逃逸”：直接按
+        4MB/8MB 起跳，而不是先试 1MB，尽快离开散点坏区。
+        """
         sector = max(1, int(self.reader.sector_size))
-        step = max(sector, int(self.config.escape_step))
-        max_step = max(step, int(self.config.escape_max_step))
+        max_step = max(sector, int(self.config.escape_max_step))
+        step = max(sector, int(first_step if first_step is not None else self.config.escape_step))
+        step = min(step, max_step)
         probe_size = max(sector, int(self.config.probe_size))
         begin = time.perf_counter()
         pos = int(start)
@@ -723,7 +841,12 @@ class ScanEngine:
                 self._last_good_offset = target
                 self._consecutive_failures = 0
                 return target + probe_len
-            self._note_failure(target, winerror, stats)
+            # 逃逸过程中探测失败属于预期（还在坏区内）；真正的掉线仍会在这里
+            # 熔断。反复打开卷的代价由 _note_failure 里的 5 秒时间节流兜住。
+            self._note_failure(
+                target, winerror, stats,
+                hard_immediate=False,
+            )
             # 长距离逃逸时每秒刷新一次进度/ETA（跳过字节计入“已处理”）。
             now = time.monotonic()
             if now - last_update >= 1.0 and self._active_plan is not None:
@@ -781,6 +904,10 @@ class ScanEngine:
             "image_written_bytes", "health_checks",
             "rescanned_bytes", "rescued_bytes", "rescan_bad_bytes",
             "rescan_jobs", "rescan_done_jobs",
+            "health_online", "health_offline", "forced_escapes",
+            "inline_surgical_events", "inline_surgical_recovered_bytes",
+            "inline_surgical_bad_bytes", "inline_surgical_cooldown_s",
+            "inline_surgical_forced_escapes",
         ):
             stats.setdefault(key, 0)
         stats["planned_bytes"] = plan.planned_bytes
@@ -817,6 +944,208 @@ class ScanEngine:
             stats["status"] = "paused"
             return stats
 
+        _inline_state_keys = (
+            "inline_resume_active", "inline_resume_block_start",
+            "inline_resume_block_end", "inline_resume_region",
+            "inline_resume_block_scanned", "inline_resume_block_ok",
+            "inline_resume_block_bad", "inline_resume_block_fail_streak",
+        )
+
+        def clear_inline_resume_state() -> None:
+            # merge_stats() 是“按键覆盖”而不是删除，所以这里显式写回空状态，
+            # 避免旧的 inline_resume_active=true 在续传时被重新读出来。
+            stats["inline_resume_active"] = False
+            stats["inline_resume_block_start"] = 0
+            stats["inline_resume_block_end"] = 0
+            stats["inline_resume_region"] = -1
+            stats["inline_resume_block_scanned"] = 0
+            stats["inline_resume_block_ok"] = 0
+            stats["inline_resume_block_bad"] = 0
+            stats["inline_resume_block_fail_streak"] = 0
+
+        def run_inline(block_end: int, region: Region, region_index: int, resumed: bool = False) -> None:
+            """对当前 512K 失败块内联降级到 4K；结束后 pos 到达 block_end。
+
+            ``pos`` 在方法返回前始终指向“当前 4K 子偏移”；若中途掉盘/中断，
+            外层 except 会用它作为 resume_offset，并在 stats 中保留
+            ``inline_resume_*`` 状态，续传时直接从当前 4K 继续。
+            """
+            nonlocal pos, done_bytes, last_checkpoint, last_label
+            last_label = region.label
+            sector = max(1, int(self.reader.sector_size))
+            step = max(sector, int(self.config.inline_surgical_step or 4096))
+            step = max(sector, (step // sector) * sector)
+            max_bytes = max(0, int(self.config.inline_surgical_max_bytes or 0))
+            fail_stop = max(0, int(self.config.inline_surgical_fail_stop or 0))
+            pause_every = max(0, int(self.config.inline_surgical_pause_every or 0))
+            if resumed:
+                block_start = int(stats.get("inline_resume_block_start", pos))
+                state_done = int(stats.get("inline_resume_block_scanned", 0) or 0)
+                state_ok = int(stats.get("inline_resume_block_ok", 0) or 0)
+                state_bad = int(stats.get("inline_resume_block_bad", 0) or 0)
+                fail_streak = int(stats.get("inline_resume_block_fail_streak", 0) or 0)
+                eventlog.info(
+                    "INLINE_SURGICAL", "续跑 4K 内联降级（从断点的当前 4K 继续）",
+                    scan_id=self.scan_id, offset=int(pos),
+                    block_start=block_start, block_end=int(block_end),
+                    block_scanned_bytes=state_done,
+                    block_recovered_bytes=state_ok,
+                    block_bad_bytes=state_bad,
+                )
+            else:
+                block_start = pos
+                state_done = state_ok = state_bad = fail_streak = 0
+                stats["inline_surgical_events"] = int(stats.get("inline_surgical_events", 0)) + 1
+                eventlog.warn(
+                    "INLINE_SURGICAL", "512K 读取失败且设备在线：进入 4K 内联降级",
+                    scan_id=self.scan_id,
+                    block_start=int(block_start), block_end=int(block_end),
+                    block_bytes=int(block_end - block_start),
+                    step=step, max_bytes=max_bytes or None,
+                    fail_stop=fail_stop or None,
+                    pause_every=pause_every or None,
+                    events=stats.get("inline_surgical_events", 0),
+                )
+            stats["inline_resume_active"] = True
+            stats["inline_resume_block_start"] = int(block_start)
+            stats["inline_resume_block_end"] = int(block_end)
+            stats["inline_resume_region"] = int(region_index)
+            reason = "completed"
+            new_region_idx = region_index
+            while pos < block_end:
+                self._inline_current_offset = pos
+                if self.control.stopped:
+                    raise ScanStopped()
+                sub_len = min(step, block_end - pos)
+                if max_bytes and (state_done + sub_len) > max_bytes:
+                    reason = "max_bytes"
+                    break
+                result = self._read_block(pos, sub_len)
+                stats["blocks"] = int(stats.get("blocks", 0)) + 1
+                stats["retries"] = int(stats.get("retries", 0)) + (result.attempts - 1)
+                read_ok = result.data is not None
+                if read_ok:
+                    self._consecutive_failures = 0
+                    self._last_good_offset = pos
+                    if self.image is not None:
+                        self.image.write(pos, result.data)
+                    if result.state == "slow":
+                        stats["slow_bytes"] = int(stats.get("slow_bytes", 0)) + sub_len
+                        stats["slow_blocks"] = int(stats.get("slow_blocks", 0)) + 1
+                        self.store.add_bad_block(
+                            self.scan_id, pos, pos + sub_len, "slow",
+                            result.duration_ms, max(1, int(result.attempts)), "",
+                            new_region_idx, region.label,
+                        )
+                    else:
+                        stats["healthy_bytes"] = int(stats.get("healthy_bytes", 0)) + sub_len
+                    stats["scanned_bytes"] = int(stats.get("scanned_bytes", 0)) + sub_len
+                    stats["inline_surgical_recovered_bytes"] = (
+                        int(stats.get("inline_surgical_recovered_bytes", 0)) + sub_len
+                    )
+                    try:
+                        self.store.record_recovered_range(
+                            self.scan_id, pos, pos + sub_len, source="inline_surgical",
+                            commit=False,
+                        )
+                    except Exception:
+                        pass
+                    state_ok += sub_len
+                    fail_streak = 0
+                else:
+                    # 4K 也失败：先做设备状态检查；离线会抛 DeviceLost（当前 4K
+                    # 不落坏块表，续传会重读当前 4K），在线则记为精确 4K 坏块。
+                    self._note_failure(
+                        pos, result.winerror, stats, deep=False, hard_immediate=True
+                    )
+                    if self.image is not None:
+                        self.image.write(pos, None, sub_len)
+                    stats["bad_bytes"] = int(stats.get("bad_bytes", 0)) + sub_len
+                    stats["bad_blocks"] = int(stats.get("bad_blocks", 0)) + 1
+                    stats["inline_surgical_bad_bytes"] = (
+                        int(stats.get("inline_surgical_bad_bytes", 0)) + sub_len
+                    )
+                    self.store.add_bad_block(
+                        self.scan_id, pos, pos + sub_len, "bad",
+                        result.duration_ms, max(1, int(result.attempts)),
+                        "内联 4K 降级确认坏块", new_region_idx, region.label,
+                    )
+                    self._bad_log.add(
+                        pos, pos + sub_len,
+                        duration_ms=result.duration_ms,
+                        attempts=max(1, int(result.attempts)),
+                        winerror=result.winerror,
+                        label=region.label,
+                        region_index=new_region_idx,
+                    )
+                    state_bad += sub_len
+                    fail_streak += 1
+                state_done += sub_len
+                pos += sub_len
+                self._inline_current_offset = pos
+                stats["inline_resume_block_scanned"] = state_done
+                stats["inline_resume_block_ok"] = state_ok
+                stats["inline_resume_block_bad"] = state_bad
+                stats["inline_resume_block_fail_streak"] = fail_streak
+                if read_ok:
+                    self._inline_successes_since_pause += 1
+                    if pause_every > 0 and self._inline_successes_since_pause >= pause_every:
+                        self._inline_successes_since_pause = 0
+                        self._inline_surgical_pause(stats)
+                elif fail_stop and fail_streak >= fail_stop:
+                    reason = "fail_stop"
+                    break
+                done_bytes = int(stats.get("scanned_bytes", 0)) + int(stats.get("bad_bytes", 0))
+                now = time.monotonic()
+                if now - last_checkpoint >= self.config.checkpoint_s:
+                    last_checkpoint = now
+                    self._checkpoint(
+                        region_index, pos, stats, elapsed_before, run_start,
+                        done_bytes, plan, last_label,
+                    )
+            # 正常退出循环（完成 / max_bytes / fail_stop）：把未降级的剩余部分
+            # 直接标记为 bad（保守估计，未逐 4K 验证），交给后续 surgical。
+            remaining = int(block_end - pos)
+            if remaining > 0:
+                self.store.add_bad_block(
+                    self.scan_id, pos, block_end, "bad", 0, 1,
+                    f"内联 4K 降级提前终止（{reason}），剩余部分未逐 4K 验证",
+                    new_region_idx, region.label,
+                )
+                stats["bad_bytes"] = int(stats.get("bad_bytes", 0)) + remaining
+                stats["bad_blocks"] = int(stats.get("bad_blocks", 0)) + 1
+                if self.image is not None:
+                    self.image.write(pos, None, remaining)
+                self._bad_log.add(
+                    pos, block_end, duration_ms=0, attempts=1,
+                    winerror=None, label=region.label, region_index=new_region_idx,
+                )
+                pos = block_end
+                self._inline_current_offset = pos
+            clear_inline_resume_state()
+            self._consecutive_failures = 0
+            self._bad_streak = 0
+            done_bytes = int(stats.get("scanned_bytes", 0)) + int(stats.get("bad_bytes", 0))
+            eventlog.info(
+                "INLINE_SURGICAL", "4K 内联降级完成",
+                scan_id=self.scan_id,
+                block_start=int(block_start), block_end=int(block_end),
+                block_recovered_bytes=state_ok,
+                block_bad_bytes=state_bad,
+                marked_bad_bytes=remaining,
+                reason=reason,
+                inline_surgical_events=stats.get("inline_surgical_events", 0),
+                inline_surgical_recovered_bytes=stats.get("inline_surgical_recovered_bytes", 0),
+                inline_surgical_bad_bytes=stats.get("inline_surgical_bad_bytes", 0),
+                inline_surgical_cooldown_s=stats.get("inline_surgical_cooldown_s", 0),
+            )
+            # 与普通 512K 失败路径一致：处理完一次失败块后给主控一次冷却。
+            self._cooldown()
+            self._checkpoint(
+                region_index, pos, stats, elapsed_before, run_start,
+                done_bytes, plan, last_label,
+            )
+
         try:
             if self._pass >= 2:
                 # 掉盘/中断发生在第二轮：跳过第一轮，直接从补扫队列继续。
@@ -837,6 +1166,29 @@ class ScanEngine:
                     if pos < region.start:
                         pos = region.start
                     last_label = region.label
+                    # V1.2.0：上次掉盘/中断发生在某个 512K 块的内联 4K 降级中途，
+                    # 续传直接从断点的当前 4K 继续该块，不重新读 512K 头。
+                    if stats.get("inline_resume_active"):
+                        try:
+                            resume_block_start = int(stats.get("inline_resume_block_start", 0))
+                            resume_block_end = int(stats.get("inline_resume_block_end", 0))
+                            resume_region_idx = int(stats.get("inline_resume_region", -1))
+                        except (TypeError, ValueError):
+                            resume_block_start = resume_block_end = 0
+                            resume_region_idx = -1
+                        if (
+                            bool(self.config.inline_surgical)
+                            and resume_region_idx == region_index
+                            and resume_block_start <= pos < resume_block_end <= region.end
+                        ):
+                            self._inline_current_offset = pos
+                            run_inline(
+                                resume_block_end, region, region_index, resumed=True
+                            )
+                            self._inline_block_streak = 0
+                            # 继续用 512K 步长处理该块之后的内容。
+                        else:
+                            clear_inline_resume_state()
                     while pos < region.end:
                         if self.control.stopped:
                             raise ScanStopped()
@@ -847,6 +1199,7 @@ class ScanEngine:
                         if result.state in ("healthy", "slow"):
                             self._consecutive_failures = 0
                             self._bad_streak = 0
+                            self._inline_block_streak = 0
                             self._last_good_offset = pos
                             # 坏区结束：把聚合好的坏块区间落一行日志。
                             if self._bad_log.pending:
@@ -869,7 +1222,52 @@ class ScanEngine:
                             # 先做掉盘判定：若判定失联则本块不落坏块表，续传时重读，
                             # 避免“记录一次 + 续传再记录一次”造成重复计数。
                             self._bad_streak += 1
-                            self._note_failure(pos, result.winerror, stats)
+                            inline_candidate = self._inline_surgical_eligible(result, length)
+                            action = self._note_failure(
+                                pos, result.winerror, stats,
+                                force_check=inline_candidate,
+                            )
+                            if inline_candidate and action == "escape":
+                                # V1.2.0 inline surgical：设备在线且是介质/设备级错误，
+                                # 对当前失败块临时降级到 4K；处理完立刻回到 block_size。
+                                self._inline_block_streak += 1
+                                block_end = pos + length
+                                self._inline_current_offset = pos
+                                run_inline(block_end, region, region_index)
+                                escape_after = max(
+                                    0, int(self.config.inline_surgical_escape_after or 0)
+                                )
+                                if escape_after and self._inline_block_streak >= escape_after:
+                                    self._inline_block_streak = 0
+                                    if pos < region.end:
+                                        done_bytes = (
+                                            int(stats["scanned_bytes"]) + int(stats["bad_bytes"])
+                                        )
+                                        self._checkpoint(
+                                            region_index, pos, stats, elapsed_before, run_start,
+                                            done_bytes, plan, last_label,
+                                        )
+                                        self._active_done = done_bytes
+                                        if self._bad_log.pending:
+                                            self._bad_log.flush()
+                                        stats["forced_escapes"] = (
+                                            int(stats.get("forced_escapes", 0)) + 1
+                                        )
+                                        stats["inline_surgical_forced_escapes"] = (
+                                            int(stats.get("inline_surgical_forced_escapes", 0)) + 1
+                                        )
+                                        pos = self._escape(
+                                            region, region_index, pos, stats,
+                                            first_step=int(self.config.forced_escape_step),
+                                        )
+                                        self._bad_streak = 0
+                                        done_bytes = (
+                                            int(stats["scanned_bytes"]) + int(stats["bad_bytes"])
+                                        )
+                                continue
+                            # 未进入 inline：保持 V1.1.1 原有行为（超时/瞬时错误，
+                            # 未确认在线，或未开启 --inline-surgical）。
+                            self._inline_block_streak = 0
                             stats["bad_bytes"] = int(stats["bad_bytes"]) + length
                             stats["bad_blocks"] = int(stats["bad_blocks"]) + 1
                             self.store.add_bad_block(
@@ -894,7 +1292,10 @@ class ScanEngine:
                             self._cooldown()
                             # 连续性坏块达到阈值，且当前区域后面还有足够空间时进入逃逸
                             remaining = region.end - pos
-                            if (
+                            # v1.1.0：健康检查确认“设备在线”时（action == "escape"）
+                            # 无论剩余空间多少都立即逃逸，并把区间留给 Pass 2 补扫。
+                            forced = action == "escape"
+                            if forced or (
                                 self._bad_streak >= max(1, int(self.config.escape_after))
                                 and remaining > int(self.config.escape_step)
                             ):
@@ -907,7 +1308,14 @@ class ScanEngine:
                                 # 已确认的坏块先落日志，逃逸区间单独记一条（未验证）。
                                 if self._bad_log.pending:
                                     self._bad_log.flush()
-                                pos = self._escape(region, region_index, pos, stats)
+                                if forced:
+                                    stats["forced_escapes"] = int(stats.get("forced_escapes", 0)) + 1
+                                pos = self._escape(
+                                    region, region_index, pos, stats,
+                                    first_step=(
+                                        int(self.config.forced_escape_step) if forced else None
+                                    ),
+                                )
                                 self._bad_streak = 0
                                 done_bytes = int(stats["scanned_bytes"]) + int(stats["bad_bytes"])
                                 continue
@@ -937,11 +1345,17 @@ class ScanEngine:
                     )
                     self._run_rescan(stats, plan)
         except ScanStopped:
+            if stats.get("inline_resume_active"):
+                pos = self._inline_current_offset
             return save_paused("用户中断（Ctrl+C）")
         except KeyboardInterrupt:
             self.control.request_stop()
+            if stats.get("inline_resume_active"):
+                pos = self._inline_current_offset
             return save_paused("用户中断（Ctrl+C）")
         except DeviceLost as exc:
+            if stats.get("inline_resume_active"):
+                pos = self._inline_current_offset
             self.store.save_progress(
                 self.scan_id, region_index, pos, stats, pass_no=self._pass
             )
@@ -949,6 +1363,8 @@ class ScanEngine:
             stats["status"] = "device_lost"
             raise
         except ImageError as exc:
+            if stats.get("inline_resume_active"):
+                pos = self._inline_current_offset
             self.store.save_progress(
                 self.scan_id, region_index, pos, stats, pass_no=self._pass
             )
@@ -1000,7 +1416,9 @@ class ScanEngine:
     def _flush_rescued(self, start: int | None, end: int | None) -> None:
         if start is None or end is None or int(end) <= int(start):
             return
-        self.store.resolved_bad_range(self.scan_id, int(start), int(end))
+        self.store.resolved_bad_range(
+            self.scan_id, int(start), int(end), source="pass2"
+        )
 
     def _run_rescan(self, stats: dict, plan: Plan) -> None:
         """回到逃逸区间，用 4K 步长 / 2s 超时一点点啃，健康数据写回镜像。"""
@@ -1070,7 +1488,9 @@ class ScanEngine:
                         rescued_start = rescued_end = None
                         # 先做掉盘判定：若熔断，本 4K 不落坏块表/统计，续传会重读。
                         # 第二轮已经是 4K 短超时，不再做额外的“健康位置回读”。
-                        self._note_failure(pos, result.winerror, stats, deep=False)
+                        self._note_failure(
+                            pos, result.winerror, stats, deep=False, hard_immediate=False
+                        )
                         bad += length
                         stats["rescan_bad_bytes"] = int(stats["rescan_bad_bytes"]) + length
                         if not self.store.bad_covered(self.scan_id, pos, pos + length):

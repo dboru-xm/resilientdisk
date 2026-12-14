@@ -9,6 +9,7 @@ import html
 import json
 from pathlib import Path
 
+from . import __version__
 from .report import collect
 from .scan import REGION_SKIP
 from .store import Store
@@ -112,21 +113,39 @@ def _json_for_script(value) -> str:
 
 
 def _cards(scan: dict, summary: dict, stats: dict, status_text: str) -> str:
+    rescued = int(stats.get("rescued_bytes") or 0)
+    surgical = int(stats.get("surgical_recovered_bytes") or 0)
+    inline = int(stats.get("inline_surgical_recovered_bytes") or 0)
+    sub_parts = [f"补扫 {human_size(rescued)}", f"定点 {human_size(surgical)}"]
+    if inline > 0:
+        sub_parts.append(f"内联 {human_size(inline)}")
     items = [
-        ("容量", human_size(scan["total_bytes"])),
-        ("文件系统", scan["fs_type"] or "未知"),
-        ("状态", status_text),
-        ("已读取", human_size(stats.get("scanned_bytes"))),
-        ("健康", human_size(stats.get("healthy_bytes"))),
-        ("缓慢", human_size(stats.get("slow_bytes"))),
-        ("不可读", human_size(summary.get("bad_bytes"))),
-        ("补扫找回", human_size(stats.get("rescued_bytes"))),
-        ("坏块/慢块区域", f"{summary['cluster_count']} 个"),
-        ("受影响文件", f"{summary['files_affected']} / {summary['files_total']}"),
+        ("容量", human_size(scan["total_bytes"]), ""),
+        ("文件系统", scan["fs_type"] or "未知", ""),
+        ("状态", status_text, ""),
+        ("已读取", human_size(stats.get("scanned_bytes")), ""),
+        ("健康", human_size(stats.get("healthy_bytes")), ""),
+        ("缓慢", human_size(stats.get("slow_bytes")), ""),
+        ("不可读", human_size(summary.get("bad_bytes")), ""),
+        (
+            "深度找回合计",
+            human_size(rescued + surgical + inline),
+            " / ".join(sub_parts),
+        ),
+        *(
+            [("内联找回", human_size(inline), "")]
+            if inline > 0
+            else []
+        ),
+        ("坏块/慢块区域", f"{summary['cluster_count']} 个", ""),
+        ("受影响文件", f"{summary['files_affected']} / {summary['files_total']}", ""),
     ]
     return "\n".join(
-        f'<div class="card"><span class="k">{html.escape(k)}</span><span class="v">{html.escape(str(v))}</span></div>'
-        for k, v in items
+        f'<div class="card"><span class="k">{html.escape(k)}</span>'
+        f'<span class="v">{html.escape(str(v))}</span>'
+        + (f'<span class="sub">{html.escape(sub)}</span>' if sub else "")
+        + "</div>"
+        for k, v, sub in items
     )
 
 
@@ -156,6 +175,7 @@ TEMPLATE = r"""<!doctype html>
   .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 10px 12px; }
   .card .k { display: block; color: #94a3b8; font-size: 12px; }
   .card .v { display: block; font-size: 17px; font-weight: 600; margin-top: 2px; }
+  .card .sub { display: block; color: #94a3b8; font-size: 11px; margin-top: 2px; }
   section { margin-top: 28px; }
   h2 { font-size: 16px; margin: 0 0 10px; font-weight: 600; }
   h2 small { color: #64748b; font-weight: 400; margin-left: 8px; }
@@ -192,6 +212,7 @@ TEMPLATE = r"""<!doctype html>
   td.path { font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .notes { color: #94a3b8; font-size: 12.5px; }
+  .hint { color: #94a3b8; font-size: 12.5px; margin: -2px 0 10px; }
   .notes li { margin-bottom: 4px; }
   .warn { background: #2a1a06; border: 1px solid #78350f; border-radius: 10px; padding: 10px 14px; color: #fcd34d; font-size: 12.5px; }
   .warn ul { margin: 6px 0 0; padding-left: 18px; }
@@ -255,6 +276,7 @@ TEMPLATE = r"""<!doctype html>
 
   <section>
     <h2>坏块/慢块区域 ({{CLUSTER_COUNT}})</h2>
+    <p class="hint">4K 定点回扫后，原 512K 坏区被切碎为更精确的 4K 粒度坏块，区域数会上升，属正常现象</p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>#</th><th>起始</th><th>结束</th><th>大小</th><th>坏块</th><th>慢块</th><th>涉及文件</th></tr></thead>
@@ -264,6 +286,8 @@ TEMPLATE = r"""<!doctype html>
   </section>
 
   {{WARNINGS}}
+
+  {{ACCOUNTING}}
 
   <section>
     <h2>边界声明</h2>
@@ -643,6 +667,26 @@ def render_html(store: Store, scan_id: int, gap: int = 0, max_files: int = 80) -
         items = "".join(f"<li>{html.escape(text)}</li>" for text in data["warnings"])
         warnings_html = f"<div class='warn'><b>解析提示</b><ul>{items}</ul></div>"
     notes = "\n".join(f"<li>{html.escape(text)}</li>" for text in data["notes"])
+    stats_payload = data["stats"]
+    rescued = int(stats_payload.get("rescued_bytes") or 0)
+    surgical = int(stats_payload.get("surgical_recovered_bytes") or 0)
+    inline = int(stats_payload.get("inline_surgical_recovered_bytes") or 0)
+    accounting_items = [
+        "<code>rescued_bytes</code>（Pass 2 自动补扫）：第一轮逃逸区间进入补扫队列后，"
+        "第一轮结束自动按 4K 补扫找回的字节。",
+        "<code>surgical_recovered_bytes</code>（显式 surgical 4K 定点回扫）："
+        "用户显式执行 <code>surgical</code> 命令对 <code>bad_blocks</code> 重扫找回的字节。",
+        "<code>inline_surgical_recovered_bytes</code>（V1.2.0 内联 4K 降级）："
+        "扫描期间 512K 块失败且三态健康检查确认设备在线时，仅对该块临时降级到 4K 找回的字节。",
+        "三类找回独立记账、互不包含，也不重复计入；"
+        f"深度找回合计 = {human_size(rescued)} + {human_size(surgical)} + {human_size(inline)}"
+        f" = <b>{human_size(rescued + surgical + inline)}</b>。",
+    ]
+    accounting_html = (
+        '<section>\n    <h2>统计口径</h2>\n    <ul class="notes">'
+        + "".join(f"<li>{item}</li>" for item in accounting_items)
+        + "</ul>\n  </section>"
+    )
     title = f"ResilientDisk 报告 #{scan['id']} · {scan['fs_type'] or '未知文件系统'}"
     page = (
         TEMPLATE.replace("{{TITLE}}", html.escape(title))
@@ -656,8 +700,9 @@ def render_html(store: Store, scan_id: int, gap: int = 0, max_files: int = 80) -
         .replace("{{CLUSTER_COUNT}}", str(len(data["clusters"])))
         .replace("{{CLUSTER_ROWS}}", "".join(cluster_rows) or "<tr><td colspan='7'>未发现坏块区域</td></tr>")
         .replace("{{WARNINGS}}", warnings_html)
+        .replace("{{ACCOUNTING}}", accounting_html)
         .replace("{{NOTES}}", notes)
-        .replace("{{VERSION}}", "0.1.0")
+        .replace("{{VERSION}}", __version__)
         .replace("{{GENERATED}}", data["generated"])
         .replace("{{COLOR_SCANNED}}", COLOR_SCANNED)
         .replace("{{COLOR_PENDING}}", COLOR_PENDING)

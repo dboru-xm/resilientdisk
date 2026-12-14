@@ -27,18 +27,58 @@ DEVICE_HARD_WINERRORS = set(winio.NOT_READY_WINERRORS) | {31, 1117}
 
 @dataclass
 class HealthCheck:
-    """卷健康检查结果。"""
+    """卷健康检查结果。
+
+    v1.1.0 新增 ``online`` / ``verified``：
+
+    * ``online``：盘符仍在 **且** 至少一项真实探测成功（CHECK_VERIFY 或 LBA 0）。
+      扫描层用它区分“严重坏区（继续逃逸）”与“设备掉线（熔断）”。
+    * ``verified``：这个结果是否来自真正的系统级探测。镜像/测试桩的默认
+      ``HealthCheck()`` 是 ``method="none"``、未验证，扫描层会退回旧的
+      “最近成功位置 4K 回读”兜底，避免把“假设健康”当成“设备在线”。
+    """
 
     ok: bool = True
     method: str = "none"
     winerror: int | None = None
     message: str = ""
+    online: bool | None = None
+    verified: bool = False
+    check_verify_ok: bool | None = None
+    lba0_ok: bool | None = None
+
+    @property
+    def is_verified(self) -> bool:
+        """是否真的验证过：显式标记，或给出了真实的探测方法名。"""
+        if self.verified:
+            return True
+        return self.method not in ("", "none", "unsupported")
+
+    @property
+    def is_online(self) -> bool | None:
+        """设备是否在线；无法判断时返回 None（交给旧的 4K 回读兜底）。"""
+        if self.online is not None:
+            return bool(self.online)
+        if self.is_verified:
+            return bool(self.ok)
+        return None
 
     def describe(self) -> str:
         if self.ok:
-            return f"正常（{self.method}）"
-        code = f"WinError {self.winerror}" if self.winerror else "无错误码"
-        return f"失败（{self.method}，{code}）{('：' + self.message) if self.message else ''}"
+            text = f"正常（{self.method}）"
+        else:
+            code = f"WinError {self.winerror}" if self.winerror else "无错误码"
+            text = f"失败（{self.method}，{code}）"
+            if self.message:
+                text += f"：{self.message}"
+        online = self.is_online
+        if online is True:
+            text += "；设备在线"
+        elif online is False:
+            text += "；设备不在线（盘符消失/LBA 0 不可读）"
+        elif not self.is_verified:
+            text += "；未做真实探测"
+        return text
 
 
 class ReadError(OSError):
@@ -243,16 +283,23 @@ class Win32Reader(BlockReader):
         """重新打开卷句柄并检查卷状态（不依赖当前可能已假死的句柄）。"""
         timeout = max(0.5, float(timeout_s or 2.0))
         if not self._handle:
-            return HealthCheck(False, "handle", winio.ERROR_INVALID_HANDLE, "设备句柄已关闭")
+            return HealthCheck(
+                False, "handle", winio.ERROR_INVALID_HANDLE, "设备句柄已关闭",
+                online=False, verified=True,
+            )
         try:
             result = winio.check_volume_ready(self.path, timeout_s=timeout)
         except Exception as exc:  # 健康检查本身不能把扫描线程打崩
-            return HealthCheck(False, "exception", None, str(exc))
+            return HealthCheck(False, "exception", None, str(exc), online=False, verified=True)
         return HealthCheck(
-            bool(result.get("ok")),
-            str(result.get("method") or "unknown"),
-            result.get("winerror"),
-            str(result.get("message") or ""),
+            ok=bool(result.get("ok")),
+            method=str(result.get("method") or "unknown"),
+            winerror=result.get("winerror"),
+            message=str(result.get("message") or ""),
+            online=result.get("online"),
+            verified=bool(result.get("verified", True)),
+            check_verify_ok=result.get("check_verify_ok"),
+            lba0_ok=result.get("lba0_ok"),
         )
 
     def close(self) -> None:

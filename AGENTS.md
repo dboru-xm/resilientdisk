@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.0.1**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.2.0**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -14,12 +14,13 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
   额外允许的“写”操作只有：写镜像文件、写报告/日志、`pnputil` / Hub 端口 / SetupAPI
   的设备复位、以及可选的 `mountvol <盘符>: /D` 删除**挂载点**（V1.0.1 默认关闭，
   需 `--mountvol-reset`；V1.0.0 曾默认开启，实测只会让盘符消失）。
+  V1.1.0 起 `mountvol /R`（只清失效挂载点）仅在安全模式自动执行，或 `--mountvol-scrub` 显式开启。
 - **先 CLI 后 GUI**：可视化是自包含 HTML（Canvas），Qt 桌面端未做。
 - **修改底层 IO 时不要动 `fs/` 解析逻辑**；反之亦然，分开验证。
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **186** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **269** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -30,6 +31,11 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - 分层：`winio`（Win32 只读句柄/IOCTL/重叠 IO）→ `readers`（BlockReader）→
   `fs`（NTFS/FAT32/exFAT/MBR/GPT）→ `scan`（计划/扫描/断点/冷却记账）→
   `store`（SQLite）→ `cluster`/`trend`/`report`/`viz` → `cli`；
+  `surgical`（4K 定点回扫，复用 `Win32Reader`/健康检查链路；V1.1.1 增加主动冷却与
+  偏移/文件过滤，进度区分累计/本次）、
+  `verify`（V1.2.0 镜像完整性自检：只读镜像文件，不打开物理设备）、
+  `scan` 的 inline surgical（V1.2.0，默认关闭，仅失败块临时降级 4K）、
+  `remap`（盘符漂移按 InstanceID/卷序列号纠正）为 V1.1.0 新增模块；
   `eventlog` 提供异步结构化日志（`logs/resilientdisk_*.log`），
   只记状态跃迁与关键异常。
 - 数据目录：`%LOCALAPPDATA%\ResilientDisk`（`--db` / `RESILIENTDISK_DATA` 可覆盖）。
@@ -42,6 +48,9 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 1. 选择目标 → 只读打开 → 探测文件系统 → 建立文件→LBA 映射。
 2. 按“健康文件 → 空闲/元数据 → 高风险文件”生成计划；完全命中历史坏块的文件跳过。
 3. 分块读取：超时/介质错误重试并冷却；掉线保存 `(区域, 偏移, 统计)` 后退出。
+   V1.1.0 起连续失败达到阈值先强制健康检查：**盘符在 + LBA 0 可读 = 设备在线**，
+   判定物理坏区并立刻 4MB/8MB 强制逃逸（区间入 Pass 2），**不熔断**；只有盘符消失
+   或 CHECK_VERIFY 与 LBA 0 全部失败才熔断。
 4. 掉盘后最多尝试 **1 次** `pnputil /restart-device`；失败即熔断（`--reset-fail-limit`，
    默认 1，0=不熔断），本次运行后续掉盘不再自动复位。复位后每 0.5s 轮询
    「CreateFile + IOCTL_STORAGE_CHECK_VERIFY」，默认最多 15s；连续
@@ -50,7 +59,19 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 5. 人工拔插提示默认只等 **10 分钟**（`--manual-wait`，0=永久），超时保存断点并退出；
    提示里必须保留“拔插后没盘符 → 打开【磁盘管理】手动分配”的说明；软复位失败时还要
    绿色提示同目录的 `fix_drive_letter.bat`（`mountvol /R` + `diskpart automount scrub`）。
-6. 重新插拔后 `resume`，从断点继续，不重复已完成部分。
+6. 重新插拔后 `resume`，从断点继续，不重复已完成部分；盘符漂移（E: → F:）时
+   按绑定里的 InstanceID / 卷序列号自动纠正（唯一命中才接受），并写回 `scans.target`。
+7. 扫描结束后可运行 `surgical <id>` 对坏块做 4K 定点回扫（写回 `.img`、裁剪坏块表、
+   断点续传，统计 `surgical_recovered_bytes`）。V1.1.1 起进度百分比/`累计` 为累计口径，
+   `本次`、均速、ETA 按本次会话；`--surgical-pause-every N --surgical-pause-seconds S`
+   主动冷却（不计入 `surgical_io_elapsed_s`）；`--offset-start/--offset-end/--file`
+   只重扫命中坏块并重建 `surgical_queue`（`filter_key`），之后再跑不带过滤命令继续。
+8. V1.2.0：`scan --inline-surgical`（默认关）在 512K 失败且三态健康检查确认在线时，
+   仅对当前块临时降级 `--inline-surgical-step`（默认 4K）；max-bytes/fail-stop/
+   连续 N 块逃逸保护；处理完当前块立刻回到原 block_size；块内 4K 掉盘断点续传；
+   冷却计入 `inline_surgical_cooldown_s`，不计入 `io_elapsed_s`。
+9. V1.2.0：`verify <id>` 只读镜像文件：SHA-256、元数据锚点抽检、先判坏后找回 4K
+   非零抽检，结果写 `scans.verify_json`；`--image/--output/--sample-count`。
 
 ## 统计口径
 
@@ -59,6 +80,16 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - 慢块判定：普通模式 `slow_ms=300`；`--gentle`/`--make-image` 默认 `slow_ms=1500`
   （濒死设备 512K 读 0.5s 属正常），可用 `--slow-ms` 显式覆盖。
 - 连续坏块在日志里只记一条 `[BAD_BLOCK]` 区间；慢块只进 SQLite/报告，不逐块写日志。
+- V1.1.0 统计：`health_online/health_offline`、`forced_escapes`、`surgical_*`；
+  健康检查有 5 秒时间节流（`health_min_interval_s`）。
+- V1.1.1 surgical 统计：`surgical_io_elapsed_s` 已扣除失败冷却与主动暂停
+  （`surgical_cooldown_s`）；`surgical_session_rate_bps` 只按本次会话计算；
+  `surgical_cumulative_done/recovered/bad` 为累计口径，掉盘断点与 `[END]` 日志均记录；
+  `rescued_bytes`（Pass 2 补扫）与 `surgical_recovered_bytes`（显式 surgical）独立记账。
+- V1.2.0 三类找回：`rescued_bytes`（Pass 2）、`surgical_recovered_bytes`（显式
+  surgical）、`inline_surgical_recovered_bytes`（inline 4K 降级）；三者独立记账，
+  “深度找回合计”= 三者之和。新增 `inline_surgical_events/bad_bytes/cooldown_s`、
+  `recovered_ranges` 表（verify 抽检用）与 `scans.verify_json`。
 
 ## 常用命令
 
@@ -70,6 +101,12 @@ python -m resilientdisk bind --volume G # 健康插入时捕获 InstanceID
 python -m resilientdisk scan --volume G --plan-only
 python -m resilientdisk scan --volume G --make-image D:\rescue\G.img --reset-wait 15
 python -m resilientdisk visualize 1
+python -m resilientdisk surgical 1         # 4K 定点回扫坏块
+python -m resilientdisk surgical 1 --surgical-pause-every 64 --surgical-pause-seconds 1.0
+python -m resilientdisk surgical 1 --offset-start 64M --offset-end 128M
+python -m resilientdisk surgical 1 --file "\DCIM\100.MOV"
+python -m resilientdisk scan --volume G --make-image D:\rescue\G.img --inline-surgical
+python -m resilientdisk verify 1
 python -m unittest discover -s tests -t tests -v
 .\build_exe.bat                          # onedir + --noupx + version_info.txt
 ```
@@ -78,7 +115,8 @@ python -m unittest discover -s tests -t tests -v
 
 - 真实濒死设备上软复位成功率极低：V1.0.0 实测 131 次软复位 / 0 次成功、
   130 次靠物理拔插恢复（见 `docs/FIELD-TEST-2026-12-11.md`）。V1.0.1 已改为失败即熔断。
-- 软复位后 Windows 可能重分配盘符；程序不会猜测其他盘符，需要人工用新盘符 `resume`。
+- 软复位后 Windows 可能重新分配盘符；V1.1.0 会按 InstanceID / 卷序列号自动纠正，
+  但只接受唯一命中；找不到或出现歧义时仍需人工在磁盘管理确认。
 - 逃逸模式会把坏区边界外最多一个跳跃步长保守标记为坏块，第二轮 4K 补扫会修正。
 - 4Kn 设备未实机验证；代码已覆盖对齐与两种几何布局。
 - 未签名发布：SmartScreen 可能提示“未知发布者”，签名工作流见
@@ -86,9 +124,12 @@ python -m unittest discover -s tests -t tests -v
 
 ## 文档地图
 
-- `README.md`：面向用户的定位、最佳实践、命令、FAQ、V1.0.1 变更。
+- `README.md`：面向用户的定位、最佳实践、命令、FAQ、V1.2.0 / V1.1.1 / V1.1.0 变更。
 - `docs/DEVLOG.md`：架构、数据表、底层 API 踩坑、软复位原理、Known Issues、历史修复。
 - `docs/FIELD-TEST-2026-12-11.md`：真实濒死录音笔实测战报（131 次软复位/0 成功）。
 - `docs/PHASE1-2-ACCEPTANCE.md`：阶段一/二逐项验收对照（历史文档）。
-- `PROGRESS.md`：V1.0.1 修复记录、验证、构建产物、待办（SignPath）。
+- `PROGRESS.md`：V1.2.0 / V1.1.1 / V1.1.0 修复记录、验证、构建产物、待办（SignPath）。
+- `docs/RELEASE_NOTES_V1.2.0.md`：V1.2.0 Release 说明（整合 V1.1.0 / V1.1.1 / V1.2.0）。
+- `docs/RELEASE_NOTES_V1.1.1.md`：V1.1.1 Release 说明。
+- `docs/RELEASE_NOTES_V1.1.0.md`：V1.1.0 Release 说明。
 - `version_info.txt`：PE 版本资源（打包时 `--version-file` 引入）。

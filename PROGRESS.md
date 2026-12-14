@@ -1,11 +1,19 @@
 # ResilientDisk 进度
 
-> 更新时间：2026-12-11
-> 版本：**V1.0.1**
+> 更新时间：2026-12-14
+> 版本：**V1.2.0**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
-> 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复、大容量/空间防呆、
-> 幽灵盘符一键清理、文档大重构与全局脱敏；186 项测试通过，onedir 包与 Release zip 已重新构建。
+> 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
+> 14.9 GB、131 次掉盘假死”的实测日志暴露的冲突（`逃逸 0 B`、`补扫找回 0 B`）
+> 重构了健康检查与失败判定，并新增 4K 定点回扫 `surgical`、盘符漂移自动纠正、
+> 安全模式 `mountvol /R`。V1.1.1 基于真实濒死录音笔 scan #2 上 `surgical` 4K
+> 定点回扫成功（找回 39.5 MB）后的体验/报告口径修补：续传进度区分累计与本次、
+> 主动冷却、`--offset-start/--offset-end/--file` 过滤、报告“深度找回合计”。
+> V1.2.0 为系列收官版：新增扫描内 `--inline-surgical` 4K 自动降级、`verify`
+> 镜像完整性自检、报告三类找回统计口径；**269 项测试通过**，onedir 包与
+> Release zip 已重新构建。本版本整合 V1.1.0 / V1.1.1 / V1.2.0 全部改动，
+> 从 V1.0.1 可直接升级；远程标签只新增 `v1.2.0`，不补打 `v1.1.x`。
 
 ## 一、状态总览
 
@@ -22,9 +30,462 @@
 | **V1.0.1 补充**：幽灵盘符一键清理 `fix_drive_letter.bat` + 终端绿字提示 | ✅ 完成 |
 | **V1.0.1 文档**：README 重构 + `docs/DEVLOG.md` + 实测战报 + 全局脱敏 | ✅ 完成 |
 | **V1.0.1 发布**：版本 1.0.1、onedir 构建、Release zip + SHA256 | ✅ 完成 |
-| 自动化测试 | ✅ **186 项通过** |
+| **V1.1.0**：`surgical` 4K 定点回扫（断点续传 + 裁剪坏块表 + 报告统计） | ✅ 完成 |
+| **V1.1.0**：健康检查三态，设备在线时强制 4M/8M 逃逸（不再误熔断） | ✅ 完成 |
+| **V1.1.0**：盘符漂移按 InstanceID / 卷序列号自动纠正 | ✅ 完成 |
+| **V1.1.0**：安全模式自动 `mountvol /R` + `--mountvol-scrub` | ✅ 完成 |
+| **V1.1.0**：README 三条最佳实践写死 + 全局文档/版本同步 | ✅ 完成 |
+| **V1.1.1**：surgical 续传进度累计/本次口径 + 均速/ETA 会话标注 + 累计日志字段 | ✅ 完成 |
+| **V1.1.1**：`--surgical-pause-every` / `--surgical-pause-seconds` 主动冷却（不计入 IO 耗时） | ✅ 完成 |
+| **V1.1.1**：HTML 卡片合并“深度找回合计”、区域数说明、MD/JSON 字段口径 | ✅ 完成 |
+| **V1.1.1**：`--offset-start` / `--offset-end` / `--file` 过滤与 `surgical_queue` 重建 | ✅ 完成 |
+| **V1.1.1**：README / PROGRESS / DEVLOG / RELEASE_NOTES 更新，版本 1.1.1，重新打包 | ✅ 完成 |
+| **V1.2.0**：`scan --inline-surgical` 在线 4K 降级（max-bytes / fail-stop / 连续逃逸 / 块内续传 / 冷却） | ✅ 完成 |
+| **V1.2.0**：`verify` 子命令（SHA-256 / 元数据 / 先坏后好 4K 非零 / `verify_json`，不碰设备） | ✅ 完成 |
+| **V1.2.0**：报告三类找回统计口径（补扫 / 定点 / 内联，合计三者之和，HTML 卡片/统计口径） | ✅ 完成 |
+| **V1.2.0**：README / DEVLOG 3.15 / RELEASE_NOTES_V1.2.0 / 版本 1.2.0 / 重新打包 | ✅ 完成 |
+| 自动化测试 | ✅ **269 项通过** |
 | Gitee 推送 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零、V1.2.0 更新（2026-12-14）
+
+### 1. 背景：真实濒死录音笔（scan #2，FAT32，14.9 GB）4K 精读实测
+
+- V1.0.1 用 512K 步长扫完，判定 **235.4 MB** 不可读；
+- V1.1.1 `surgical` 4K 定点回扫 100% 完成后，累计找回 **234.9 MB**，最终仍坏
+  只有 **768 KB**，找回率约 **99.7%**；受影响文件从 **26/62** 降到 **9/62**；
+- 512K 连坐误判根因：NAND 闪存 ECC 单位是 Page（4K/8K），512K 一次读 128 个
+  Page，只要 1 个 Page 坏，整块就判坏；
+- 结论：4K 是 NAND 的物理底线；512K 只适合健康区快速扫，坏区必须降级到 4K 精读。
+
+V1.2.0 目标：让新用户一次 `scan` 就得到 4K 精度坏块表，不必事后手动 `surgical`。
+不改 V1.1.0 三态健康判定、强制逃逸、盘符纠正；不改 `surgical` 子命令；不改 V1.1.1
+surgical 进度/冷却/过滤；默认块大小不变（不改成 128K/64K）。
+
+### 2. 任务 1（P0）：inline surgical —— 512K 失败时在线降级到 4K
+
+涉及 `resilientdisk/scan.py`、`resilientdisk/cli.py`、`resilientdisk/store.py`：
+
+- `ScanConfig` 新增：`inline_surgical`（默认 **False**，opt-in）、
+  `inline_surgical_step=4096`、`inline_surgical_max_bytes=1M`、
+  `inline_surgical_escape_after=8`、`inline_surgical_fail_stop=16`、
+  `inline_surgical_pause_every=0`、`inline_surgical_pause_seconds=0.5`；
+  `to_dict()/from_dict()` 往返保留，`resume` 从扫描配置恢复；
+- CLI `scan` 新增对应参数 `--inline-surgical`、`--inline-surgical-step`、
+  `--inline-surgical-max-bytes`、`--inline-surgical-escape-after`、
+  `--inline-surgical-fail-stop`、`--inline-surgical-pause-every`、
+  `--inline-surgical-pause-seconds`；`_scan_config()` 解析并校验；
+  `_print_gentle_config()`、`_log_scan_params()` 输出；
+- `BlockResult` 新增 `timed_out` 字段（`ReadError.timeout` 透传）；触发条件：inline
+  开启 + `result.data is None` + `not timed_out` + `winerror is not None` +
+  块长 > step + 强制三态健康检查返回 `"escape"`（`verified && online`）；
+  超时/无错误码、未验证、设备离线都不进入 inline（离线仍熔断）；
+- `_note_failure(..., force_check=...)`：inline 候选失败立即做一次健康检查（绕过
+  `lost_after` 阈值与 5s 节流）；未开启 inline 时参数默认 False，V1.1.1 行为不变；
+- `ScanEngine.run()` 内新增嵌套 `run_inline()`：
+  - 对当前失败块 `[block_start, block_end)` 按 step 逐 4K 重读；
+  - 成功：写镜像、计 `healthy/slow_bytes` + `scanned_bytes` +
+    `inline_surgical_recovered_bytes`，写 `recovered_ranges(source='inline_surgical')`；
+  - 失败：先 `_note_failure(deep=False, hard_immediate=True)` 判设备状态（离线抛
+    `DeviceLost`），在线则记精确 4K `bad_blocks` 行 + `bad_bytes` +
+    `inline_surgical_bad_bytes`，写镜像 0；
+  - `--inline-surgical-max-bytes`：预算不足一个 4K 子块即停，剩余整段标 bad；
+  - `--inline-surgical-fail-stop`：单块内连续失败达到 N 即停，剩余整段标 bad；
+  - 当前块处理完立刻回到 `block_size`（默认 512K/1M）处理下一块；
+  - 连续 `--inline-surgical-escape-after` 块进入降级 → `forced_escapes++`、
+    `inline_surgical_forced_escapes++`，调用 `_escape(first_step=forced_escape_step)`，
+    区间入 Pass 2 `rescan_queue`；
+  - 暂停：每成功读 N 个 4K `time.sleep(pause_seconds)`，计入 `_cooldown_total_s`
+    与 `inline_surgical_cooldown_s`，不计入 `io_elapsed_s` / 均速；
+  - 块内断点：每子块更新 `pos` 与 `inline_resume_active/block_start/block_end/
+    region/block_scanned/block_ok/block_bad/fail_streak`；`ScanStopped` /
+    `KeyboardInterrupt` / `DeviceLost` / `ImageError` 的 except 使用
+    `_inline_current_offset` 作为 `resume_offset` 保存；`resume` 优先检测
+    `inline_resume_active` 且 pos 在块内，直接 `run_inline(resumed=True)` 从当前
+    4K 继续（不重读 512K 头）；完成后把状态覆盖为 False/0（`merge_stats` 是按键
+    覆盖而非删除，不能 pop）；
+- 新增统计：`inline_surgical_events`（进入降级的块数）、
+  `inline_surgical_recovered_bytes`、`inline_surgical_bad_bytes`（4K 阶段确认坏；
+  提前终止未验证的剩余部分只计入 `bad_bytes`）、`inline_surgical_cooldown_s`、
+  `inline_surgical_forced_escapes`（附加）；
+- 日志：新增 `[INLINE_SURGICAL]` 标签（进入降级、续跑、完成，含单块
+  `block_recovered_bytes` / `block_bad_bytes` / `marked_bad_bytes` / `reason`）；
+  `[END]` 新增 inline 统计字段。
+
+### 3. 任务 2（P1）：新增 `verify` 子命令（镜像完整性自检，不碰设备）
+
+新增 `resilientdisk/verify.py` 与 CLI `verify`，只打开镜像文件（`open()` + hashlib），
+不导入/不调用 `Win32Reader`/`winio` 等设备读取器：
+
+- `compute_sha256()` / `sha256_file()`：整份镜像 SHA-256；
+- `metadata_targets()`：按引导扇区与 `fs_type` 抽检 BPB、FAT 表、MFT / MFTMirr、
+  exFAT 根目录簇等；元数据只把“不可读”判失败（未使用记录可合法全零，避免误报），
+  同时记录 `nonzero`/`all_zero` 供参考；
+- 新增 `recovered_ranges` 表（`scan_id,start,end,source,created_at`）：
+  `resolved_bad_range()` 在裁剪前记录真正被找回的坏块交集（source=`pass2` /
+  `surgical`），`run_inline()` 成功 4K 记录 source=`inline_surgical`；
+  `verify.collect_recovered_intervals()` 优先用历史表，旧库/旧记录回退到
+  `rescan_queue` / `surgical_queue` 中 `recovered_bytes>0` 的任务区间并减去当前仍
+  bad 的 `bad_blocks`；
+- `sample_recovered_offsets()`：均匀抽取最多 `--sample-count`（默认 32）个 4K
+  对齐区间；`verify_image()` 读取样本，若全零则判失败；
+- 参数：`--image`（默认复用扫描记录 `config_json.image_path`）、`--output`
+  （目录或 `.json`/`.md` 文件基名）、`--sample-count`；默认输出目录复用扫描报告目录，
+  文件名 `scan-<id>-verify.json` / `scan-<id>-verify.md`；
+- 结果写入 `scans.verify_json`（`scans` 表新增列，旧库自动迁移）；Markdown 报告
+  含 SHA-256、元数据抽检表、找回 4K 抽检表、汇总、说明“不打开任何物理设备”；
+- 退出码：0 通过 / 1 校验未通过 / 2 参数或文件错误。
+
+### 4. 任务 3（P1）：报告口径统一为三类找回
+
+- 三类字段独立记账：`rescued_bytes`（Pass 2 补扫）、
+  `surgical_recovered_bytes`（显式 surgical）、
+  `inline_surgical_recovered_bytes`（V1.2.0 内联降级）；
+- `viz._cards`：深度找回合计 = 三者之和；子项追加“内联”；inline>0 时新增
+  “内联找回”独立卡片，inline=0 时隐藏；HTML 新增“统计口径”一节；边界声明
+  `BOUNDARY_NOTES` 更新为三类口径说明；
+- `report.collect` 的 `recovery_accounting` 新增
+  `inline_surgical_recovered_bytes` 对象，`combined_bytes` 为三者之和，
+  `note` 更新为三者独立记账；
+- Markdown 统计表新增“内联找回”“深度找回合计（补扫 / 定点 / 内联）”，新增
+  “## 统计口径”一节；
+- `cli` 终端摘要与 `cmd_info` 增加内联找回/深度找回合计，`_log_scan_end`
+  增加 `inline_surgical_*` 字段。
+
+### 5. 任务 4：文档更新
+
+- `README.md`：新增“512K vs 4K：为什么大块读取会连坐误判”一节（NAND Page ECC
+  通俗解释 + 实测数据 + 指向 DEVLOG 3.15）；`--inline-surgical` 推荐场景与完整参数；
+  `verify` 用法；报告三类找回说明；V1.2.0 变更；
+- `docs/DEVLOG.md`：新增 3.15 节（NAND Page ECC 连坐机制、scan #2 实测
+  235.4MB→768KB、inline 状态机/保护/冷却/续传取舍、为什么不做全局 4K、
+  三类找回口径、verify 设计）；版本历史、日志 TAG 表、数据库表、视图章节同步；
+- 新增 `docs/RELEASE_NOTES_V1.2.0.md`：开头明确整合 V1.1.0 / V1.1.1 / V1.2.0，
+  从 V1.0.1 直接升级；标签顺序 `v1.0.0 → v1.0.1 → v1.2.0`，不补打 v1.1.x；
+- `PROGRESS.md`：本 V1.2.0 记录，V1.1.0 / V1.1.1 作为历史节点保留。
+
+### 6. 任务 5：测试
+
+- 新增 `tests/test_inline_surgical.py`（**11 项**）：
+  512K 失败在线降级 4K 部分成功/失败、离线熔断不进入 inline、max-bytes、
+  fail-stop、连续 N 块强制逃逸入 Pass 2 队列、默认关闭与 V1.1.1 一致、
+  4K 降级中途掉盘保存断点并从当前 4K 续传、暂停计入冷却不污染 `io_elapsed_s`、
+  超时不触发 inline、CLI 参数默认/覆盖/往返、scan help 包含全部参数；
+- 新增 `tests/test_verify.py`（**10 项**）：
+  SHA-256 正确、FAT32/NTFS 元数据抽检不误报、先坏后好 4K 非零/全零失败、
+  队列回退、CLI verify 写报告与 `verify_json` 且不打开物理设备（patch
+  `winio.open_readonly` 与 `Win32Reader` 断言不调用）、报告路径解析、
+  三类找回独立记账/合计、HTML 卡片合并与内联为 0 隐藏、MD/JSON 统计口径；
+- 全量：`python -m unittest discover -s tests -t tests` → **269 项通过**
+  （V1.1.1 的 248 + 新增 21）；`tests/test_v110_features.py` 版本断言同步到
+  1.2.0。
+
+### 7. 任务 6：版本、构建与发布（V1.2.0）
+
+- 版本：`resilientdisk.__version__ = "1.2.0"`、`pyproject.toml`、`version_info.txt`
+  （filevers/prodvers `(1, 2, 0, 0)`，FileVersion/ProductVersion `1.2.0.0`）；
+- 构建产物（填写见下方 V1.2.0 构建表）；
+- 提交策略：V1.1.0 + V1.1.1 + V1.2.0 一次性提交，仅新增 `v1.2.0` tag
+  （不补打 `v1.1.0` / `v1.1.1`）；远程已有 `v1.0.0` / `v1.0.1` 保持不动；
+- 发布包与 SHA256 见下方“构建产物（V1.2.0）”。
+
+### 8. 构建产物（V1.2.0）
+
+| 项目 | 结果 |
+|---|---|
+| 构建命令 | `build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`） |
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,156,612 字节** |
+| 目录 | `dist\resilientdisk\`，**19,692,022 字节**（23 个文件，含 `fix_drive_letter.bat`） |
+| 版本资源 | `FileVersion=1.2.0.0`、`ProductVersion=1.2.0.0`、Company/Product=ResilientDisk |
+| 发布包 | `dist\resilientdisk-V1.2.0-win64.zip`，**8,756,571 字节**（23 个文件） |
+| SHA256 | `5E4813218B5AF63FF358DDCD584CD1A5F7173B979B632A43ABCD49C5B2CB4D4C` |
+
+> 冻结版冒烟（日志重定向到测试临时目录，`dist\resilientdisk\` 不含 logs）：
+> `resilientdisk.exe --version` → `ResilientDisk 1.2.0`；`scan --help` 含全部
+> `--inline-surgical*` 参数；`verify --help` 含 `--image/--output/--sample-count`；
+> 1 MiB 合成镜像 `scan --no-fs --max-bytes 128K --inline-surgical` 端到端退出码 0、
+> 六种报告齐全；构造“内联降级 4K 中途掉盘”的扫描库（resume_offset=28672、
+> inline_resume_active=true），冻结版 `resume --no-rescan` 从当前 4K 继续：
+> `inline_surgical_events` 仍为 1、`inline_surgical_recovered_bytes=524288`、
+> `inline_resume_active=false`、镜像从 28672 起写回正确、输出 1 MB 内联找回卡片；
+> 随后冻结版 `verify --sample-count 8` 退出码 0（SHA-256 与镜像一致、找回 4K 样本
+> 8/8 非零）；解压 zip 校验 23 个文件、`fix_drive_letter.bat` 与 exe 同级、
+> 包内 README 为 V1.2.0。
+
+### 9. 已知限制 / 下一步
+
+1. inline surgical 的合成镜像/故障注入测试已覆盖，仍建议在计划报废的真实濒死设备上
+   用 `--inline-surgical --inline-surgical-pause-every 64 --inline-surgical-pause-seconds 0.5`
+   复测掉盘频率与耗时；
+2. `verify` 是镜像完整性自检，不是数据恢复证明；找回的 4K 区间可能合法全零
+   （原本就是全零的文件内容），全零需结合文件语义判断；
+3. 元数据抽检是锚点抽样（BPB/FAT/MFT 等），不是完整文件系统一致性校验；
+4. 旧扫描库没有 `recovered_ranges` 与 inline 字段；`verify` 已做队列回退，
+   但历史已删除/重建的队列可能无法定位全部找回区间；
+5. Gitee 推送 / GitHub Release 需用户执行（本机网络受限时见发布命令）；
+6. 阶段三（覆盖分析、USN 时间线、可信度评分、三维视图）仍未开始。
+
+---
+
+## 零、V1.1.1 更新（2026-12-14）
+
+### 1. 背景：真实濒死录音笔（scan #2）surgical 4K 定点回扫实测
+
+V1.1.0 在真实濒死录音笔上完成完整实测，`surgical` 4K 定点回扫成功：
+
+| 指标 | 数值 |
+|---|---|
+| 512K 扫描时不可读 | 235.4 MB |
+| V1.1.0 surgical 完成后不可读 | 195.9 MB |
+| **定点找回** | **39.5 MB** |
+| 受影响文件 | 26 / 62 → **20 / 62** |
+| 坏块/慢块区域 | 523 → **556** |
+| 掉盘频率 | 平均每 1~3 MB 掉盘一次 |
+| 人工拔插 | 20+ 次完成 39.5 MB |
+
+实测暴露的体验与口径问题：续传时终端显示 `已扫 0 B / 196.5 MB` 但 `找回 38.7 MB`
+（`已扫` 是本次会话、`找回` 是全局累计，用户误以为断点续传失效）；掉盘过频；
+报告同时出现 `补扫找回 0 B` 与 `定点找回 39.5 MB`，且区域数从 523 变成 556
+缺少解释；剩余 195.9 MB 大部分是真坏块，需要按范围/文件挑重点。V1.1.1 只做
+以下四项增量修补，不改核心扫描逻辑，不改三态健康判定、强制逃逸、盘符纠正。
+
+### 2. 任务 1（P0）：surgical 续传进度显示
+
+涉及 `resilientdisk/surgical.py`、`resilientdisk/cli.py`、`resilientdisk/store.py`：
+
+- `SurgicalRunner._report()` 输出两套口径：`cumulative_done_bytes` /
+  `cumulative_total_bytes`（累计已扫 / 本轮回扫任务总量 + 历史累计）与
+  `done_bytes` / `session_done_bytes`（本次会话）；百分比改为**累计口径**，
+  续传第一帧不再显示 0.0%；
+- 终端进度行改为：
+  `定点 19.8%  累计 38.7 MB / 195.9 MB（本次 512 KB）  本次均速 704 KB/s
+  本次剩余 …（均速/ETA 按本次会话）  找回(累计) 38.7 MB  仍坏 12 KB`；
+- 均速/ETA 改为按**本次会话**：`surgical_session_done_bytes / 本次 io_elapsed`；
+  之前误用累计 `surgical_scanned_bytes / 本次 elapsed`，续传时会虚高；日志
+  `[SURGICAL]` 开始/完成、`[SURGICAL_CHECKPOINT]`、`[END]` 均带
+  `rate_basis=session`、`eta_basis=session`；
+- 新增统计：`surgical_io_elapsed_s`、`surgical_cooldown_s`、
+  `surgical_session_done_bytes`、`surgical_session_rate_bps`、
+  `surgical_rate_basis`、`surgical_eta_basis`、`surgical_cumulative_total_bytes`；
+- 持久化累计字段：`surgical_cumulative_done`（= `surgical_scanned_bytes`）、
+  `surgical_cumulative_recovered`（= `surgical_recovered_bytes`）、
+  `surgical_cumulative_bad`（= `surgical_bad_bytes`）；
+- `[END]`：`cmd_surgical` 新增 `_log_surgical_end()`（完成/掉盘退出/中断/参数错误
+  都写），`_log_scan_end()` 也补上三个累计字段；
+- 每次掉盘/中断/`--max-bytes` 保存断点时写 `[SURGICAL_CHECKPOINT]`，包含游标与
+  三个 `surgical_cumulative_*` 字段；`--max-bytes` 也算一次断点保存。
+
+### 3. 任务 2（P1）：surgical 主动冷却
+
+- 新增 CLI 参数：`--surgical-pause-every <N>`（默认 **0**，不启用）与
+  `--surgical-pause-seconds <S>`（默认 **2.0**）；
+- `SurgicalConfig` 新增 `pause_every` / `pause_seconds`（写入 `to_dict()`）；
+- `SurgicalRunner` 每成功读取 `pause_every` 个块后调用
+  `time.sleep(pause_seconds)` 主动让主控喘息；失败重试不计数；
+- 暂停时长累加到 `_cooldown_total_s`：`surgical_elapsed_s` 是含冷却墙钟，
+  `surgical_io_elapsed_s = elapsed - cooldown_s`，均速只用 IO 耗时；
+  与 V1.0 的 `cooldown_s` 口径一致；
+- `surgical --help` 与 README 说明参数，并建议濒死设备使用
+  `--surgical-pause-every 64 --surgical-pause-seconds 1.0` 降低掉盘频率。
+
+### 4. 任务 3（P1）：报告口径清晰化
+
+- `viz.py` 顶部卡片把 `补扫找回` 与 `定点找回` 合并为 `深度找回合计`，值为
+  `rescued_bytes + surgical_recovered_bytes`，卡片下方子项显示
+  `补扫 X B / 定点 Y MB`；
+- HTML“坏块/慢块区域”表上方加入说明：
+  `4K 定点回扫后，原 512K 坏区被切碎为更精确的 4K 粒度坏块，区域数会上升，属正常现象`；
+- `report.py` 的 `BOUNDARY_NOTES`、Markdown 统计表/口径说明、JSON 新增
+  `recovery_accounting` 对象（`rescued_bytes` 与 `surgical_recovered_bytes` 的值、
+  来源字段与合并说明）明确区分 Pass 2 与 surgical；Markdown 新增“深度找回合计”行；
+- `docs/DEVLOG.md` 新增 3.14“Pass 2 与 surgical 的区别”一节：Pass 2 是第一轮
+  逃逸区间的自动补扫，surgical 是显式命令对 `bad_blocks` 的 4K 重扫，两者独立记账；
+- 顺带修复 `viz.py` 页脚版本号硬编码 `0.1.0` 的旧问题，改为 `__version__`。
+
+### 5. 任务 4（P2）：surgical 按范围/文件筛选
+
+- CLI 新增 `--offset-start <字节>`、`--offset-end <字节>`（半开区间
+  `[start, end)`，支持 `64M` 等写法）、`--file <路径>`；
+- `surgical.filter_bad_ranges()`：先与偏移窗口、文件 Runlist 取交集，再按
+  `--step` 向外对齐合并；`load_file_runs()` 从 `files.runs`（`[lcn, count]`）按
+  `cluster_size` 换算字节区间，路径归一化后全路径精确匹配（忽略大小写），
+  找不到再按路径后缀匹配；未命中给出 `files --grep` 提示；
+- `surgical_queue` 新增 `filter_key` 列（旧库自动迁移）；`ensure_surgical_queue()`
+  在镜像路径或过滤条件（`filter_key`）变化时清空并按当前命中区间重建，条件不变
+  则复用（断点续传）；
+- 带过滤的命令完成后，再执行一次不带过滤的 `surgical <id>`，`filter_key` 由非空
+  变为空，队列按剩余 `bad_blocks` 重建并继续扫剩下的坏块；
+- CLI 在打开镜像前先校验过滤参数与 `--file` 路径，参数错误返回 2 且不创建镜像。
+
+### 6. 任务 5：测试与发布（V1.1.1）
+
+- 新增 `tests/test_v111_features.py`（**11 项**）：
+  - 续传进度显示：累计百分比/累计字节/本次字节、均速 ETA 会话口径、终端进度行文案；
+  - `--surgical-pause-every / --surgical-pause-seconds`：主动暂停次数与秒数、
+    暂停计入 `surgical_cooldown_s`、不污染 `surgical_io_elapsed_s`、默认关闭与参数解析；
+  - 过滤：偏移窗口、`--file` Runlist、路径后缀/大小写、坏块取交集与 4K 对齐、
+    `filter_key` 队列重建、带过滤后不带过滤续扫剩余坏块；
+  - 日志：掉盘保存断点 `[SURGICAL_CHECKPOINT]` 与 `[END]` 包含三个累计字段；
+  - 报告：HTML 卡片合并/子项/区域数说明、Markdown/JSON 字段区分与
+    `recovery_accounting`。
+- 全量：`python -m unittest discover -s tests -t tests` → **Ran 248 tests — OK**
+  （原 237 + 新增 11）；
+- 版本同步：`resilientdisk.__version__`、`pyproject.toml`、
+  `version_info.txt` 全部升为 **1.1.1 / 1.1.1.0**（原 `test_v110_features`
+  的版本断言同步更新为 1.1.1）。
+
+### 7. 构建产物（V1.1.1）
+
+| 项目 | 结果 |
+|---|---|
+| 构建命令 | `build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`） |
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,131,185 字节** |
+| 目录 | `dist\resilientdisk\`，**19,660,548 字节**（23 个文件，含 `fix_drive_letter.bat`） |
+| 版本资源 | `FileVersion=1.1.1.0`、`ProductVersion=1.1.1.0`、Company/Product=ResilientDisk |
+| 发布包 | `dist\resilientdisk-V1.1.1-win64.zip`，**8,728,303 字节**（23 个文件） |
+| SHA256 | `F7CB69A657C47506528BBE05807F88A764308B67EB1FB3338B16CB933E9ECF82` |
+
+> zip 打包前后均确认 `dist\resilientdisk\` 不含运行日志（冒烟的
+> `RESILIENTDISK_LOG_DIR` 指向测试临时目录）；`fix_drive_letter.bat` 与 exe 同级。
+> 解压 zip 后校验 `resilientdisk.exe --version` → `ResilientDisk 1.1.1`，
+> `surgical --help` 含新参数，23 个文件、bat 与 exe 同级。
+> 冻结版冒烟：1 MiB 镜像 `scan --no-fs --max-bytes 128K` 端到端退出码 0，六种报告
+> 齐全；8 MiB 合成镜像 + 4M~5M 坏块数据库，经 exe 执行
+> `surgical 1 --offset-start 4M --offset-end 5M --surgical-pause-every 8
+> --surgical-pause-seconds 0.001` 退出码 0，仅找回命中区 1 MB，剩余 0~1 MB 坏块保留，
+> 报告 HTML/JSON/MD 与日志 `[END]` 的累计字段均校验通过。
+
+### 8. 已知限制 / 下一步
+
+1. 主动冷却参数与过滤逻辑由单元测试/合成镜像覆盖，**仍待真实濒死设备复测**
+   （建议现场用 `--surgical-pause-every 64 --surgical-pause-seconds 1.0` 对比掉盘频率）；
+2. `--file` 依赖扫描时已写入 `files` 表的 Runlist；NTFS 压缩/加密/属性列表扩展等
+   未解析的文件区间可能不完整，只影响筛选范围，不影响只读安全；
+3. 过滤按 `--step` 向外对齐，边界 4K 块可能略超出用户给出的精确字节范围；
+4. 过滤切换会重建 `surgical_queue`（旧过滤条件的任务进度不再保留）；
+5. 阶段三（覆盖分析、USN 时间线、可信度评分、三维视图）仍未开始。
+
+---
+
+## 零、V1.1.0 更新（2026-12-14）
+
+### 1. 背景：完整实测暴露的逻辑冲突
+
+对濒死录音笔完整扫完 14.9 GB、途中 131 次掉盘假死。日志显示旧的
+`scan` 引擎在散点物理坏区上连续 3 块失败后，`check_verify` 返回
+`ERROR_ACCESS_DENIED(5)` 即被判为掉盘并熔断，结果 `逃逸 0 B`、
+`补扫找回 0 B`，Pass 2 从未有机会执行。V1.1.0 按四个任务重构。
+
+### 2. 任务 1：新增 `surgical` 子命令（4K 极限定点回扫）
+
+新增 `resilientdisk/surgical.py`：
+
+- 从 `bad_blocks(state='bad')` 合并区间生成 `surgical_queue`（新表），
+  逐个 4K 读取；复用 `Win32Reader`（扇区对齐、4K 对齐缓冲、重叠 IO + 超时），
+  不会出现外部脚本 `os.read` 的 `Errno 22` 卡死；
+- 读出的数据原位写回 `.img`（默认沿用扫描已有镜像，没有则新建
+  `ResilientDisk_Images\surgical_scan<id>.img`）；累计连续可读段后调用
+  `store.resolved_bad_range()` 裁剪/删除对应 `bad_blocks` 行；
+- 失败累计到阈值时做与 `scan` 相同的健康检查：在线继续、离线抛
+  `DeviceLost`，由 CLI 走软复位/人工拔插链路；游标、找回字节每秒落库，
+  重跑同一条命令即断点续传；
+- 新增统计：`surgical_recovered_bytes`、`surgical_bad_bytes`、
+  `surgical_scanned_bytes`、`surgical_jobs/done_jobs`、`surgical_complete`；
+  `report`（Markdown/JSON）、`viz` 卡片、`info`、`[END]` 日志均展示“定点找回”；
+- CLI：`resilientdisk surgical <scan_id> [--image] [--step 4K] [--timeout 3]
+  [--retries 0] [--max-bytes] [--no-auto-reset] ...`，进度条为 Pass 3 样式。
+- 只读约束不变：源设备仍只有 `GENERIC_READ`，唯一写入目标是 `.img`。
+- 默认不冷却（4K 回扫本就面对读不出来的块）；`--cooldown` 可显式开启。
+
+### 3. 任务 2：逃逸逻辑失效与 Pass 2 没跑起来的冲突修复
+
+涉及 `winio.py`、`readers.py`、`scan.py`：
+
+- `winio.check_volume_ready()` 重构为三态：**盘符是否在**、**CHECK_VERIFY 结果**、
+  **真实读 LBA 0 是否成功**。CHECK_VERIFY 失败（含 `ACCESS_DENIED(5)`）后
+  **不再直接判掉盘**，而是额外尝试读 LBA 0；
+  `online = 盘符在 && (check_verify_ok || lba0_ok)`；
+- `readers.HealthCheck` 增加 `online / verified / check_verify_ok / lba0_ok`；
+  镜像/测试桩的默认健康检查是“未验证”（`method="none"`），扫描层对它们
+  保留旧的“最近成功位置 4K 回读”兜底，避免语义被测试桩带偏；
+- `ScanEngine._note_failure()` 返回 `"continue"` / `"escape"`：
+  - verified 且 online → **不熔断**，立刻强制逃逸，区间照常记入 Pass 2；
+  - verified 且 offline（盘符消失，或 CHECK_VERIFY 与 LBA 0 全失败）→ 熔断；
+  - 未验证（镜像/测试）→ 旧逻辑；
+- 主循环收到 `"escape"` 后不再要求 `remaining > escape_step`，按新增的
+  `--forced-escape-step`（默认 4M，可设 8M）直接起跳；
+- 健康检查 5 秒时间节流（`health_min_interval_s`）：Pass 2 是 4K 步长，
+  否则 235MB 坏区会产生数万次 `CHECK_VERIFY`；
+- 新增统计 `health_online`、`health_offline`、`forced_escapes`，日志 `[BAD_REGION]`。
+
+### 4. 任务 3：盘符漂移导致的续传失败修复
+
+新增 `resilientdisk/remap.py`：
+
+- 匹配顺序：`disk_instance` → `usb_instance` → `volume_serial`（
+  `device_bindings` 新增列，`capture_binding` 随健康插入保存）→
+  `卷标+文件系统+容量` 唯一匹配；**只接受唯一命中**，多候选/零命中一律拒绝；
+- 接入 `resume` 首次打开失败、`_wait_for_device()` 人工拔插后重开失败、
+  `_try_auto_reset()` 软复位失败/重开失败；命中后更新
+  `scans.target` 与 `config_json.raw_target`，输出 `[REMAP]` 日志；
+- 镜像/物理磁盘目标不参与盘符纠正。
+
+### 5. 任务 4：幽灵盘符清理与最佳实践
+
+- `winio.is_safe_mode()`：`GetSystemMetrics(67)`（0 正常 / 1 安全 / 2 带网络安全）；
+- `reset.mountvol_remove_stale()`：`mountvol /R`（管理员；只删失效挂载点）；
+  `auto_clean_stale_mounts()` 仅在安全模式执行，`soft_reset()` 最终失败转人工前调用；
+- 正常模式新增 `--mountvol-scrub`（每次运行最多一次，admin）；
+  终端提示补充安全模式自动清理与手动开关说明；
+- README 写死三条：**不支持大容量硬盘全量镜像（>128 GB 会警告）**；
+  **全量镜像旨在保留底层结构属性**；**绝对禁止使用扩展坞 / USB Hub**；
+  并补充 `surgical`、安全模式清理、V1.1.0 变更说明。
+
+### 6. 验证
+
+- 新增测试 51 项，总数 **237**：
+  - `tests/test_escape_online.py`（9）：在线强制造逸/离线熔断、4M/8M 跳跃、
+    Pass 2 找回健康岛、健康检查节流、参数解析；
+  - `tests/test_surgical.py`（11）：区间合并、4K 找回写回、裁剪坏块表、
+    确认坏块保留、`--max-bytes` 断点续传、队列重建、掉盘保存游标、
+    CLI 端到端（含报告“定点找回”）；
+  - `tests/test_remap.py`（14）：四级匹配、歧义拒绝、旧盘符排除、
+    `resume` / 人工拔插重连自动纠正、镜像目标不参与；
+  - `tests/test_v110_features.py`（17）：健康检查三态 mock、安全模式检测、
+    `mountvol /R` 自动/手动/仅一次、README 三条最佳实践、版本号同步。
+- `python -m unittest discover -s tests -t tests`：**Ran 237 tests — OK**。
+- 冻结版（onedir）冒烟：
+  - `resilientdisk.exe --version` → `ResilientDisk 1.1.0`；
+  - `surgical --help` 含 `--image / --step / --max-bytes / --mountvol-scrub`；
+  - 1 MiB 镜像 `scan --no-fs --max-bytes 128K` 端到端退出码 0，
+    HTML/JSON/CSV/MD 报告齐全；随后 `surgical 1` 在无坏块时退出码 0。
+
+### 7. 构建产物（V1.1.0）
+
+| 项目 | 结果 |
+|---|---|
+| 构建命令 | `build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`） |
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,119,741 字节** |
+| 目录 | `dist\resilientdisk\`，**19,644,793 字节**（23 个文件，含 `fix_drive_letter.bat`） |
+| 版本资源 | `FileVersion=1.1.0.0`、`ProductVersion=1.1.0.0`、Company/Product=ResilientDisk |
+| 发布包 | `dist\resilientdisk-V1.1.0-win64.zip`，**8,716,749 字节**（23 个文件） |
+| SHA256 | `CB456699C38E4BB28EE135A38A10F758776E95318B0AB7C64726CBA1EB3ECCEB` |
+
+> zip 打包前已删除冒烟产生的 `dist\resilientdisk\logs`（发布包含 23 个文件，
+> 不含运行日志）；`fix_drive_letter.bat` 与 exe 同级。
+
+### 8. 已知限制 / 下一步
+
+1. V1.1.0 的“在线不熔断 / 强制逃逸 / 盘符纠错”由单元测试与故障注入覆盖，
+   **仍待真实濒死设备复测**（尤其 CHECK_VERIFY 返回 ACCESS_DENIED 但 LBA 0 可读的场景）；
+2. `surgical` 4K 回扫对超大坏区耗时很长（235MB ≈ 6 万个 4K），支持 `--max-bytes`
+   抽样与断点续传，但没有并发/并行读取（濒死设备也不适合并发）；
+3. 盘符纠正只接受唯一命中；设备同时换口导致 InstanceID 与卷序列号都变化时仍需人工确认；
+4. 安全模式自动 `mountvol /R` 需要管理员；正常模式不自动执行；
+5. 阶段三（覆盖分析、USN 时间线、可信度评分、三维视图）仍未开始。
+
+---
 
 ## 二、真实濒死录音笔实测（scan #2）
 

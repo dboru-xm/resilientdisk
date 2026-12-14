@@ -14,7 +14,9 @@ from pathlib import Path
 from . import __version__
 from . import device_watch
 from . import eventlog
+from . import remap as drive_remap
 from . import reset as usbreset
+from . import verify as image_verify
 from . import winio
 from .cluster import cluster_blocks
 from .fs import build_file_map, probe
@@ -35,6 +37,14 @@ from .scan import (
     reopen_target,
 )
 from .store import Store, default_db_path, row_dict, row_get
+from .surgical import (
+    SurgicalConfig,
+    SurgicalFilterError,
+    SurgicalRunner,
+    cumulative_fields as surgical_cumulative_fields,
+    load_file_runs as surgical_load_file_runs,
+)
+from .surgical import format_summary as format_surgical_summary
 from .trend import compare_clusters, format_trend
 from .util import IntervalSet, human_size, iso_time, parse_size, to_json
 from .viz import write_html
@@ -109,7 +119,30 @@ class ProgressPrinter:
         rate = info.get("rate_bps") or 0
         instant = info.get("instant_bps") or 0
         pass_no = int(info.get("pass") or 1)
-        if pass_no == 2:
+        if pass_no == 3:
+            cumulative_done = info.get("cumulative_done_bytes")
+            if cumulative_done is None:
+                cumulative_done = info.get("done_bytes")
+            cumulative_total = info.get("cumulative_total_bytes")
+            if cumulative_total is None:
+                cumulative_total = info.get("planned_bytes")
+            session_done = info.get("session_done_bytes")
+            if session_done is None:
+                session_done = info.get("done_bytes")
+            line = (
+                f"定点 {percent:5.1f}%  累计 {human_size(cumulative_done)}"
+                f" / {human_size(cumulative_total)}"
+                f"（本次 {human_size(session_done)}）"
+                f"  本次均速 {human_size(rate)}/s"
+            )
+            if instant:
+                line += f"  本次瞬时 {human_size(instant)}/s"
+            line += (
+                f"  本次剩余 {eta_text}（均速/ETA 按本次会话）"
+                f"  找回(累计) {human_size(info.get('recovered_bytes'))}"
+            )
+            line += f"  仍坏 {human_size(info.get('surgical_bad_bytes'))}"
+        elif pass_no == 2:
             line = (
                 f"补扫 {percent:5.1f}%  已补扫 {human_size(info.get('done_bytes'))}"
                 f" / {human_size(info.get('planned_bytes'))}"
@@ -263,6 +296,9 @@ def _scan_config(args) -> ScanConfig:
         escape_step=int(parse_size(args.escape_step, 1 << 20)),
         escape_max_step=escape_max_step,
         probe_size=int(parse_size(args.probe_size, 4096)),
+        forced_escape_step=int(
+            parse_size(getattr(args, "forced_escape_step", "4M"), 4 << 20)
+        ),
         lost_after=int(args.lost_after),
         probe_timeout_s=float(args.probe_timeout),
         gentle=bool(gentle),
@@ -271,6 +307,25 @@ def _scan_config(args) -> ScanConfig:
         rescan_step=int(parse_size(getattr(args, "rescan_step", "4K"), 4096)),
         rescan_timeout_s=float(getattr(args, "rescan_timeout", 2.0)),
         rescan_retries=int(getattr(args, "rescan_retries", 0)),
+        inline_surgical=bool(getattr(args, "inline_surgical", False)),
+        inline_surgical_step=int(
+            parse_size(getattr(args, "inline_surgical_step", "4K"), 4096)
+        ),
+        inline_surgical_max_bytes=int(
+            parse_size(getattr(args, "inline_surgical_max_bytes", "1M"), 1 << 20) or 0
+        ),
+        inline_surgical_escape_after=int(
+            getattr(args, "inline_surgical_escape_after", 8)
+        ),
+        inline_surgical_fail_stop=int(
+            getattr(args, "inline_surgical_fail_stop", 16)
+        ),
+        inline_surgical_pause_every=int(
+            getattr(args, "inline_surgical_pause_every", 0) or 0
+        ),
+        inline_surgical_pause_seconds=float(
+            getattr(args, "inline_surgical_pause_seconds", 0.5)
+        ),
     )
     if config.block_size <= 0:
         raise SystemExit("--block-size 必须大于 0")
@@ -288,6 +343,8 @@ def _scan_config(args) -> ScanConfig:
         raise SystemExit("--escape-step / --escape-max-step 参数不合法")
     if config.probe_size < 512:
         raise SystemExit("--probe-size 不能小于 512")
+    if config.forced_escape_step < 4096:
+        raise SystemExit("--forced-escape-step 不能小于 4K")
     if config.escape_step > 256 << 20:
         raise SystemExit("--escape-step 不能超过 256M")
     if config.cooldown_s < 0:
@@ -300,6 +357,18 @@ def _scan_config(args) -> ScanConfig:
         raise SystemExit("--rescan-timeout 必须大于 0")
     if config.rescan_retries < 0:
         raise SystemExit("--rescan-retries 必须 >= 0")
+    if config.inline_surgical_step < 512:
+        raise SystemExit("--inline-surgical-step 不能小于 512")
+    if config.inline_surgical_max_bytes < 0:
+        raise SystemExit("--inline-surgical-max-bytes 不能为负")
+    if config.inline_surgical_escape_after < 0:
+        raise SystemExit("--inline-surgical-escape-after 必须 >= 0")
+    if config.inline_surgical_fail_stop < 0:
+        raise SystemExit("--inline-surgical-fail-stop 必须 >= 0")
+    if config.inline_surgical_pause_every < 0:
+        raise SystemExit("--inline-surgical-pause-every 必须 >= 0")
+    if config.inline_surgical_pause_seconds < 0:
+        raise SystemExit("--inline-surgical-pause-seconds 不能为负")
     return config
 
 
@@ -321,6 +390,17 @@ def _print_gentle_config(config: ScanConfig) -> None:
             f"第二轮回头补扫: 逃逸区间自动排队，"
             f"{human_size(config.rescan_step)} 步长 / {config.rescan_timeout_s:g}s 超时 / "
             f"不重试，健康数据回写镜像（若启用 --make-image）并修正坏块边界",
+            file=sys.stderr,
+        )
+    if getattr(config, "inline_surgical", False):
+        print(
+            "内联 4K 降级（inline surgical）: 512K 读取失败且健康检查确认设备在线时，"
+            f"仅对当前块按 {human_size(config.inline_surgical_step)} 重读；"
+            f"单块上限 {human_size(config.inline_surgical_max_bytes) if config.inline_surgical_max_bytes else '不限'} / "
+            f"连续 {config.inline_surgical_fail_stop} 个 4K 失败提前终止 / "
+            f"连续 {config.inline_surgical_escape_after} 块降级后强制逃逸；"
+            f"每成功读 {config.inline_surgical_pause_every} 个 4K 暂停 "
+            f"{config.inline_surgical_pause_seconds:g}s（冷却不计入 IO 耗时）",
             file=sys.stderr,
         )
 
@@ -544,9 +624,16 @@ def _wait_for_device(
     offset: int = 0,
     pass_no: int = 1,
     sector_size: int = 0,
+    store: Store | None = None,
+    on_target_changed=None,
 ):
-    """掉盘后循环提示，直到重新打开成功或用户退出/等待超时；返回 reader 或 None。"""
+    """掉盘后循环提示，直到重新打开成功或用户退出/等待超时；返回 reader 或 None。
+
+    v1.1.0：Enter 之后如果原盘符打不开，会按设备 InstanceID/卷序列号自动寻找
+    新盘符（USB 拔插后 Windows 经常把 E: 改成 F:），并把新路径写回扫描记录。
+    """
     wait_timeout = _manual_wait_seconds(args)
+    _maybe_scrub_stale_mounts(args)
     lba = (offset // sector_size) if sector_size else None
     letter = usbreset.volume_letter(raw_target)
     while True:
@@ -572,7 +659,18 @@ def _wait_for_device(
                 f"请在【磁盘管理】中手动分配盘符后再按 Enter）",
                 file=sys.stderr,
             )
-            continue
+            timeout_value = getattr(args, "timeout", 30.0)
+            reader, new_path, _remap = _reopen_after_remap(
+                raw_target, target_kind, base, size,
+                float(timeout_value) if timeout_value is not None else 30.0,
+                store=store, scan_id=scan_id,
+            )
+            if reader is None:
+                continue
+            raw_target = new_path or raw_target
+            letter = usbreset.volume_letter(raw_target) or letter
+            if on_target_changed is not None and new_path:
+                on_target_changed(new_path)
         print("设备已重新连接，从断点继续扫描 ...", file=sys.stderr)
         eventlog.info(
             "RESUME", "人工拔插后从断点恢复",
@@ -715,6 +813,62 @@ def _reopen_with_grace(
         time.sleep(interval_s)
 
 
+def _reopen_after_remap(
+    raw_target: str,
+    target_kind: str,
+    base: int,
+    size: int,
+    timeout_s: float,
+    store: Store | None = None,
+    scan_id: int | None = None,
+):
+    """原盘符打不开时，按 InstanceID/卷序列号重新定位设备并重开句柄。
+
+    返回 ``(reader | None, new_path, RemapResult | None)``。找不到唯一匹配时
+    返回 ``(None, raw_target, result)``，绝不猜测其他盘符。
+    """
+    if store is None or target_kind != "volume":
+        return None, raw_target, None
+    try:
+        result = drive_remap.resolve(store, raw_target)
+    except Exception as exc:  # 纠正失败不能打断掉盘处理
+        eventlog.exception("REMAP", exc, "盘符自动纠正异常", target=raw_target)
+        return None, raw_target, None
+    if not result.found:
+        if result.reason:
+            print(f"盘符自动纠正未命中：{result.reason}", file=sys.stderr)
+        eventlog.info(
+            "REMAP", "盘符自动纠正未命中",
+            old=result.old_letter, reason=result.reason,
+        )
+        return None, raw_target, result
+    path = result.path
+    if scan_id is not None:
+        try:
+            drive_remap.apply_to_scan(store, scan_id, result)
+        except Exception:
+            pass
+    print(
+        f"🔀 检测到盘符漂移：{result.old_letter}: → {result.letter}:"
+        f"（匹配方式 {result.method}），已自动切换到 {path}",
+        file=sys.stderr,
+    )
+    eventlog.info(
+        "REMAP", "盘符漂移已自动纠正",
+        scan_id=scan_id, old=result.old_letter, new=result.letter,
+        method=result.method, target=path,
+    )
+    try:
+        reader = _reopen_with_grace(path, target_kind, base, size, timeout_s)
+    except (OSError, PermissionError) as exc:
+        print(f"盘符已纠正为 {path}，但重开句柄失败: {exc}", file=sys.stderr)
+        eventlog.exception(
+            "REMAP", exc, "盘符纠正后重开句柄失败", target=path,
+        )
+        return None, raw_target, result
+    return reader, path, result
+
+
 def _try_auto_reset(
     args,
     raw_target: str,
@@ -726,6 +880,7 @@ def _try_auto_reset(
     store: Store | None = None,
     pass_no: int = 1,
     sector_size: int = 0,
+    on_target_changed=None,
 ):
     """掉盘后尝试 USB 端口/设备软复位，然后自动重开句柄。
 
@@ -823,6 +978,26 @@ def _try_auto_reset(
             print(f"软复位失败: {result.message}", file=sys.stderr)
             if result.method in ("not_usb", "permission", "unsupported", "locate_failed"):
                 break
+            # v1.1.0：软复位“失败”有时只是盘符被 Windows 改了名，设备其实已经
+            # 重新枚举。先按 InstanceID/卷序列号纠正盘符，能打开就继续扫描。
+            reader, new_path, _remap = _reopen_after_remap(
+                raw_target, target_kind, base, size, timeout_s,
+                store=store, scan_id=scan_id,
+            )
+            if reader is not None:
+                _record_reset_stats(store, scan_id, tried, True)
+                args._auto_reset_failures = 0
+                if on_target_changed is not None and new_path:
+                    on_target_changed(new_path)
+                eventlog.info(
+                    "RESUME", "软复位未就绪但盘符纠正后恢复",
+                    scan_id=scan_id,
+                    lba=(offset // sector_size) if sector_size else None,
+                    offset=offset, pass_no=pass_no,
+                    reset_method=f"{result.method}+remap",
+                )
+                print("设备已在新盘符下恢复，从断点继续扫描 ...", file=sys.stderr)
+                return reader
             continue
         detail = f"（{result.method}"
         if result.target is not None:
@@ -842,7 +1017,14 @@ def _try_auto_reset(
                 "RESET_STEP", exc, "探测就绪后重开句柄失败",
                 target=raw_target, reset_method=result.method,
             )
-            continue
+            reader, new_path, _remap = _reopen_after_remap(
+                raw_target, target_kind, base, size, timeout_s,
+                store=store, scan_id=scan_id,
+            )
+            if reader is None:
+                continue
+            if on_target_changed is not None and new_path:
+                on_target_changed(new_path)
         _record_reset_stats(store, scan_id, tried, True)
         args._auto_reset_failures = 0
         lba = offset // sector_size if sector_size else None
@@ -879,6 +1061,7 @@ def _try_auto_reset(
             "RESET_CIRCUIT", "自动软复位熔断打开",
             scan_id=scan_id, failures=failures, limit=limit,
         )
+    _maybe_scrub_stale_mounts(args)
     _print_ghost_letter_hint()
     _record_reset_stats(store, scan_id, tried, False, circuit_open=circuit_open)
     return None
@@ -959,6 +1142,8 @@ def _green(text: str) -> str:
 
 
 _GHOST_LETTER_HINT_SHOWN = False
+# --mountvol-scrub 每次运行最多执行一次（避免每次掉盘都跑一遍系统级清理）。
+_MOUNTVOL_SCRUB_DONE = False
 
 
 def _print_ghost_letter_hint() -> None:
@@ -973,6 +1158,36 @@ def _print_ghost_letter_hint() -> None:
             "请双击运行本目录下的 fix_drive_letter.bat 进行一键修复。"
         ),
         file=sys.stderr,
+    )
+    print(
+        "   （安全模式下工具会自动执行 mountvol /R；正常模式可在命令里加 "
+        "--mountvol-scrub 手动清理一次）",
+        file=sys.stderr,
+    )
+
+
+def _maybe_scrub_stale_mounts(args) -> None:
+    """``--mountvol-scrub``：本次运行最多执行一次 ``mountvol /R``。
+
+    安全模式下 :func:`resilientdisk.reset.soft_reset` 会自动执行；正常模式只有
+    显式加了这个开关才会清理（仍要求管理员）。``/R`` 只删除已不存在卷的
+    挂载点，不会动现存盘符。
+    """
+    global _MOUNTVOL_SCRUB_DONE
+    if _MOUNTVOL_SCRUB_DONE or not getattr(args, "mountvol_scrub", False):
+        return
+    _MOUNTVOL_SCRUB_DONE = True
+    try:
+        ok, message = usbreset.mountvol_remove_stale()
+    except Exception as exc:  # 清理失败不能打断掉盘处理
+        ok, message = False, str(exc)
+    print(
+        ("✅ " if ok else "⚠️ ") + f"mountvol /R：{message}",
+        file=sys.stderr,
+    )
+    eventlog.info(
+        "RESET_MOUNTVOLR", "手动触发 mountvol /R",
+        ok=bool(ok), detail=str(message)[:300],
     )
 
 
@@ -1334,6 +1549,13 @@ def _log_scan_params(
             rescan=config.rescan_enabled,
             rescan_step=config.rescan_step,
             rescan_timeout_s=config.rescan_timeout_s,
+            inline_surgical=config.inline_surgical,
+            inline_surgical_step=config.inline_surgical_step,
+            inline_surgical_max_bytes=config.inline_surgical_max_bytes,
+            inline_surgical_escape_after=config.inline_surgical_escape_after,
+            inline_surgical_fail_stop=config.inline_surgical_fail_stop,
+            inline_surgical_pause_every=config.inline_surgical_pause_every,
+            inline_surgical_pause_seconds=config.inline_surgical_pause_seconds,
             max_bytes=config.max_bytes or None,
             start_offset=config.start_offset or None,
             end_offset=config.end_offset or None,
@@ -1364,6 +1586,15 @@ def _log_scan_end(scan_id: int, status: str, summary, status_code: int) -> None:
             escaped_bytes=row_get(summary, "escaped_bytes"),
             rescued_bytes=row_get(summary, "rescued_bytes"),
             rescan_bad_bytes=row_get(summary, "rescan_bad_bytes"),
+            inline_surgical_recovered_bytes=row_get(summary, "inline_surgical_recovered_bytes") or None,
+            inline_surgical_bad_bytes=row_get(summary, "inline_surgical_bad_bytes") or None,
+            inline_surgical_events=row_get(summary, "inline_surgical_events") or None,
+            inline_surgical_cooldown_s=row_get(summary, "inline_surgical_cooldown_s") or None,
+            inline_surgical_forced_escapes=row_get(summary, "inline_surgical_forced_escapes") or None,
+            surgical_recovered_bytes=row_get(summary, "surgical_recovered_bytes") or None,
+            surgical_bad_bytes=row_get(summary, "surgical_bad_bytes") or None,
+            **surgical_cumulative_fields(summary),
+            surgical_complete=row_get(summary, "surgical_complete"),
             auto_reset_attempts=row_get(summary, "auto_reset_attempts") or None,
             auto_reset_success=(
                 bool(row_get(summary, "auto_reset_success"))
@@ -1373,6 +1604,33 @@ def _log_scan_end(scan_id: int, status: str, summary, status_code: int) -> None:
             auto_reset_skipped=row_get(summary, "auto_reset_skipped") or None,
             auto_reset_circuit_broken=row_get(summary, "auto_reset_circuit_broken") or None,
             image_written_bytes=row_get(summary, "image_written_bytes") or None,
+        )
+    except Exception:
+        pass
+
+
+def _log_surgical_end(scan_id: int, status: str, summary, status_code: int) -> None:
+    """[END]：一次 surgical 命令结束的累计计数（含中断/掉盘）。"""
+    try:
+        summary = row_dict(summary)
+        eventlog.info(
+            "END", "定点回扫结束",
+            scan_id=int(scan_id),
+            status=status,
+            exit_code=int(status_code),
+            surgical_scanned_bytes=row_get(summary, "surgical_scanned_bytes") or 0,
+            surgical_recovered_bytes=row_get(summary, "surgical_recovered_bytes") or 0,
+            surgical_bad_bytes=row_get(summary, "surgical_bad_bytes") or 0,
+            **surgical_cumulative_fields(summary),
+            surgical_complete=row_get(summary, "surgical_complete"),
+            surgical_done_jobs=row_get(summary, "surgical_done_jobs") or 0,
+            surgical_jobs=row_get(summary, "surgical_jobs") or 0,
+            surgical_elapsed_s=row_get(summary, "surgical_elapsed_s") or 0,
+            surgical_io_elapsed_s=row_get(summary, "surgical_io_elapsed_s") or 0,
+            surgical_cooldown_s=row_get(summary, "surgical_cooldown_s") or 0,
+            surgical_session_rate_bps=row_get(summary, "surgical_session_rate_bps") or 0,
+            rate_basis="session",
+            eta_basis="session",
         )
     except Exception:
         pass
@@ -1583,6 +1841,11 @@ def cmd_scan(args) -> int:
         printer = ProgressPrinter()
         stats: dict = {}
         status_code = 0
+
+        def _on_target_changed(path: str) -> None:
+            nonlocal raw_target
+            raw_target = path
+
         while True:
             # 每次尝试都从数据库读取最新断点：首次是 (0,0)，掉盘重连后是已保存的进度。
             progress_row = store.get_scan(scan_id)
@@ -1627,6 +1890,7 @@ def cmd_scan(args) -> int:
                     store=store,
                     pass_no=resume_pass,
                     sector_size=old_sector,
+                    on_target_changed=_on_target_changed,
                 )
                 if new_reader is None:
                     new_reader = _wait_for_device(
@@ -1639,6 +1903,8 @@ def cmd_scan(args) -> int:
                         offset=offset_now,
                         pass_no=resume_pass,
                         sector_size=old_sector,
+                        store=store,
+                        on_target_changed=_on_target_changed,
                     )
                 if new_reader is None:
                     status_code = 3
@@ -1691,6 +1957,16 @@ def cmd_scan(args) -> int:
                     f"（直接人工拔插）"
                 )
             print(reset_text, file=sys.stderr)
+        if summary.get("surgical_recovered_bytes"):
+            print(f"4K 定点找回: {format_surgical_summary(summary)}", file=sys.stderr)
+        if summary.get("inline_surgical_recovered_bytes") or summary.get("inline_surgical_events"):
+            print(
+                f"内联 4K 降级找回: {human_size(summary.get('inline_surgical_recovered_bytes'))}"
+                f"（事件 {summary.get('inline_surgical_events', 0)} 次，"
+                f"确认坏 {human_size(summary.get('inline_surgical_bad_bytes'))}，"
+                f"冷却 {summary.get('inline_surgical_cooldown_s', 0)} s）",
+                file=sys.stderr,
+            )
         if summary.get("image_error"):
             print(f"⚠️ 镜像写入异常: {summary['image_error']}", file=sys.stderr)
         if image_writer is not None:
@@ -1747,6 +2023,10 @@ def cmd_resume(args) -> int:
         config.rescan_step = int(parse_size(args.rescan_step, config.rescan_step))
     if getattr(args, "rescan_timeout", None) is not None:
         config.rescan_timeout_s = float(args.rescan_timeout)
+    if getattr(args, "forced_escape_step", None) is not None:
+        config.forced_escape_step = int(
+            parse_size(args.forced_escape_step, config.forced_escape_step)
+        )
     args.timeout = config.timeout_s
     _print_gentle_config(config)
     report_dir = _resolve_report_dir(args, config_data, int(row["id"]))
@@ -1772,8 +2052,36 @@ def cmd_resume(args) -> int:
     except OSError as exc:
         eventlog.exception("ERROR", exc, "续传重新打开目标失败", scan_id=int(row["id"]))
         print(f"重新打开目标失败: {exc}", file=sys.stderr)
-        store.close()
-        return 2
+        # V1.1.0：拔插后盘符漂移（E: → F:）。按健康插入时捕获的 InstanceID /
+        # 卷序列号重新扫描当前系统，命中后自动改用新路径并写回数据库。
+        reader = None
+        if row["target_kind"] == "volume":
+            reader, _new_path, remap_result = _reopen_after_remap(
+                row["target"],
+                row["target_kind"],
+                int(config_data.get("base") or 0),
+                int(config_data.get("size") or 0),
+                float(config_data.get("timeout_s") or 30.0),
+                store=store,
+                scan_id=int(row["id"]),
+            )
+            if reader is None and remap_result is not None and remap_result.reason:
+                print(
+                    f"提示: {remap_result.reason}；请确认设备已插好，"
+                    f"没有盘符时到【磁盘管理】手动分配后再 resume。",
+                    file=sys.stderr,
+                )
+            refreshed = store.get_scan(int(row["id"]))
+            if refreshed is not None:
+                row = refreshed
+        if reader is None:
+            print(
+                "（可双击同目录 fix_drive_letter.bat 清理幽灵盘符，"
+                "或在【磁盘管理】确认新盘符后重试 resume）",
+                file=sys.stderr,
+            )
+            store.close()
+            return 2
     binding = None
     if row["target_kind"] == "volume":
         binding = _capture_binding_if_needed(store, row["target"])
@@ -1831,6 +2139,12 @@ def cmd_resume(args) -> int:
     printer = ProgressPrinter()
     stats: dict = {}
     status_code = 0
+    target_path = row["target"]
+
+    def _on_target_changed(path: str) -> None:
+        nonlocal target_path
+        target_path = path
+
     try:
         while True:
             # 每次重试都读取最新断点，避免掉盘重连后从头开始。
@@ -1867,7 +2181,7 @@ def cmd_resume(args) -> int:
                     pass
                 new_reader = _try_auto_reset(
                     args,
-                    row["target"],
+                    target_path,
                     row["target_kind"],
                     int(config_data.get("base") or 0),
                     int(config_data.get("size") or 0),
@@ -1876,11 +2190,12 @@ def cmd_resume(args) -> int:
                     store=store,
                     pass_no=resume_pass,
                     sector_size=old_sector,
+                    on_target_changed=_on_target_changed,
                 )
                 if new_reader is None:
                     new_reader = _wait_for_device(
                         args,
-                        row["target"],
+                        target_path,
                         row["target_kind"],
                         int(config_data.get("base") or 0),
                         int(config_data.get("size") or 0),
@@ -1888,6 +2203,8 @@ def cmd_resume(args) -> int:
                         offset=offset_now,
                         pass_no=resume_pass,
                         sector_size=old_sector,
+                        store=store,
+                        on_target_changed=_on_target_changed,
                     )
                 if new_reader is None:
                     status_code = 3
@@ -1935,6 +2252,16 @@ def cmd_resume(args) -> int:
                     f"；已熔断，后续跳过 {summary.get('auto_reset_skipped', 0)} 次"
                 )
             print(reset_text, file=sys.stderr)
+        if summary.get("surgical_recovered_bytes"):
+            print(f"4K 定点找回: {format_surgical_summary(summary)}", file=sys.stderr)
+        if summary.get("inline_surgical_recovered_bytes") or summary.get("inline_surgical_events"):
+            print(
+                f"内联 4K 降级找回: {human_size(summary.get('inline_surgical_recovered_bytes'))}"
+                f"（事件 {summary.get('inline_surgical_events', 0)} 次，"
+                f"确认坏 {human_size(summary.get('inline_surgical_bad_bytes'))}，"
+                f"冷却 {summary.get('inline_surgical_cooldown_s', 0)} s）",
+                file=sys.stderr,
+            )
         if not args.no_export:
             print("\n更新报告:", file=sys.stderr)
             outputs = _generate_outputs(store, int(row["id"]), report_dir, max_files=int(args.web_files))
@@ -1955,6 +2282,361 @@ def cmd_resume(args) -> int:
         except Exception:
             pass
         store.close()
+
+
+def cmd_surgical(args) -> int:
+    """4K 极限定点回扫：只针对已知坏块区间，把还能读出的 4K 片段救回 .img。"""
+    store = Store(args.db)
+    row = store.get_scan(int(args.scan_id))
+    if row is None:
+        print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
+        store.close()
+        return 2
+    scan_id = int(row["id"])
+    eventlog.start(
+        avoid_drive=_source_drive_of_target(row["target"] or "", row["target_kind"])
+    )
+    total_bytes = int(row["total_bytes"] or 0)
+    config_data = json.loads(row["config_json"] or "{}")
+    base = int(config_data.get("base") or 0)
+    size = int(config_data.get("size") or 0) or total_bytes
+    timeout_s = float(config_data.get("timeout_s") or 30.0)
+
+    if not _warn_large_target(total_bytes, args):
+        store.close()
+        return 0
+
+    print(
+        f"4K 定点回扫 扫描#{scan_id}：{row['target']}（{human_size(total_bytes)}）",
+        file=sys.stderr,
+    )
+    target_path = row["target"]
+    try:
+        reader = reopen_target(row)
+    except PermissionError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        store.close()
+        return 2
+    except OSError as exc:
+        print(f"重新打开目标失败: {exc}", file=sys.stderr)
+        reader, target_path, remap_result = _reopen_after_remap(
+            target_path, row["target_kind"], base, size, timeout_s,
+            store=store, scan_id=scan_id,
+        )
+        if reader is None:
+            if remap_result is not None and remap_result.reason:
+                print(f"提示: {remap_result.reason}", file=sys.stderr)
+            store.close()
+            return 2
+        refreshed = store.get_scan(scan_id)
+        if refreshed is not None:
+            row = refreshed
+
+    if not store.bad_blocks(scan_id, state="bad") and not store.surgical_jobs(scan_id):
+        print("没有需要 4K 定点回扫的坏块。", file=sys.stderr)
+        _log_surgical_end(scan_id, "done", store.stats(scan_id), 0)
+        reader.close()
+        store.close()
+        return 0
+
+    # V1.1.1：过滤/冷却参数在打开镜像前先解析并校验，避免参数写错还创建空镜像。
+    try:
+        offset_start = getattr(args, "offset_start", None)
+        offset_end = getattr(args, "offset_end", None)
+        offset_start = (
+            int(parse_size(offset_start, 0)) if offset_start not in (None, "") else None
+        )
+        offset_end = (
+            int(parse_size(offset_end, 0)) if offset_end not in (None, "") else None
+        )
+        if offset_start is not None and offset_start < 0:
+            raise SurgicalFilterError("--offset-start 不能为负数")
+        if offset_end is not None and offset_end < 0:
+            raise SurgicalFilterError("--offset-end 不能为负数")
+        if offset_start is not None and offset_end is not None and offset_end <= offset_start:
+            raise SurgicalFilterError("--offset-end 必须大于 --offset-start")
+        if offset_start is not None and total_bytes and offset_start >= total_bytes:
+            raise SurgicalFilterError(
+                f"--offset-start {offset_start} 超出目标容量 {total_bytes}"
+            )
+        config = SurgicalConfig(
+            step=int(parse_size(getattr(args, "step", "4K"), 4096)),
+            timeout_s=float(getattr(args, "timeout", 3.0) or 3.0),
+            retries=max(0, int(getattr(args, "retries", 0) or 0)),
+            cooldown_s=max(0.0, float(getattr(args, "cooldown", 0.0) or 0.0)),
+            max_bytes=int(parse_size(getattr(args, "max_bytes", "0"), 0) or 0),
+            pause_every=max(0, int(getattr(args, "surgical_pause_every", 0) or 0)),
+            pause_seconds=max(
+                0.0, float(getattr(args, "surgical_pause_seconds", 2.0) or 0.0)
+            ),
+            offset_start=offset_start,
+            offset_end=offset_end,
+            file=str(getattr(args, "file", None) or ""),
+        )
+        if config.step < 512:
+            raise SurgicalFilterError("--step 不能小于 512")
+    except (SurgicalFilterError, ValueError, TypeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        _log_surgical_end(scan_id, "error", store.stats(scan_id), 2)
+        reader.close()
+        store.close()
+        return 2
+    if config.file:
+        try:
+            file_runs, matched_paths = surgical_load_file_runs(
+                store, scan_id, int(row["cluster_size"] or 0), config.file
+            )
+        except SurgicalFilterError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            _log_surgical_end(scan_id, "error", store.stats(scan_id), 2)
+            reader.close()
+            store.close()
+            return 2
+        shown = ", ".join(matched_paths[:5])
+        more = f" … 另 {len(matched_paths) - 5} 个" if len(matched_paths) > 5 else ""
+        print(
+            f"--file 命中 {len(matched_paths)} 个文件（{len(file_runs)} 段 Runlist）: {shown}{more}",
+            file=sys.stderr,
+        )
+
+    image_path: Path | None = None
+    image_writer = None
+    try:
+        explicit = getattr(args, "image", None)
+        if explicit:
+            image_path = Path(explicit).expanduser().resolve()
+        else:
+            image_path = _image_path_from_config(config_data)
+        if image_path is None:
+            default_dir = Path.cwd() / "ResilientDisk_Images"
+            source_drive = _source_drive_of_target(target_path, row["target_kind"])
+            if source_drive and default_dir.drive.upper() == f"{source_drive.upper()}:":
+                default_dir = store.data_dir / "images"
+            default_dir.mkdir(parents=True, exist_ok=True)
+            image_path = default_dir / f"surgical_scan{scan_id}.img"
+        _check_image_location(args, image_path, total_bytes, row["target_kind"], target_path)
+        resume_image = image_path.exists() and image_path.stat().st_size > 0
+        image_writer = ImageWriter(image_path, total_bytes, resume=resume_image)
+        print(
+            f"定点回扫镜像: {image_path}"
+            f"（{'续写已有文件' if resume_image else '新建'}，容量 {human_size(total_bytes)}）",
+            file=sys.stderr,
+        )
+    except (ImageError, OSError) as exc:
+        print(f"无法创建/续写定点回扫镜像: {exc}", file=sys.stderr)
+        reader.close()
+        store.close()
+        return 2
+
+    report_dir = _resolve_report_dir(args, config_data, scan_id)
+    args.timeout = config.timeout_s
+    printer = ProgressPrinter()
+    stats: dict = {}
+    status_code = 0
+    print(
+        "口径说明: 百分比与“累计”为累计口径；“本次”、均速与 ETA 只按本次会话计算。",
+        file=sys.stderr,
+    )
+    if config.pause_every > 0 and config.pause_seconds > 0:
+        print(
+            f"主动冷却: 每成功读取 {config.pause_every} 个块后暂停 "
+            f"{config.pause_seconds:g} s（暂停不计入 IO 耗时）",
+            file=sys.stderr,
+        )
+    if config.offset_start is not None or config.offset_end is not None:
+        print(
+            f"偏移过滤: [{human_size(config.offset_start or 0)}, "
+            f"{human_size(config.offset_end) if config.offset_end is not None else '目标末尾'})"
+            "（按 --step 向外对齐）",
+            file=sys.stderr,
+        )
+
+    def _on_target_changed(path: str) -> None:
+        nonlocal target_path
+        target_path = path
+
+    try:
+        while True:
+            runner = SurgicalRunner(
+                reader, store, scan_id, config,
+                image=image_writer, progress=printer,
+                label=f"定点回扫 #{scan_id}",
+            )
+            try:
+                stats = runner.run()
+                break
+            except SurgicalFilterError as exc:
+                printer.done()
+                print(f"错误: {exc}", file=sys.stderr)
+                status_code = 2
+                stats = store.stats(scan_id)
+                break
+            except DeviceLost as exc:
+                printer.done()
+                print(f"\n⚠️ 定点回扫时设备掉线: {exc}", file=sys.stderr)
+                try:
+                    image_writer.sync()
+                except ImageError as image_exc:
+                    print(f"镜像刷盘失败: {image_exc}", file=sys.stderr)
+                old_sector = int(getattr(reader, "sector_size", 0) or 0)
+                try:
+                    reader.close()
+                except Exception:
+                    pass
+                new_reader = _try_auto_reset(
+                    args, target_path, row["target_kind"], base, size,
+                    scan_id=scan_id, offset=0, store=store, pass_no=3,
+                    sector_size=old_sector, on_target_changed=_on_target_changed,
+                )
+                if new_reader is None:
+                    new_reader = _wait_for_device(
+                        args, target_path, row["target_kind"], base, size,
+                        scan_id=scan_id, offset=0, pass_no=3,
+                        sector_size=old_sector, store=store,
+                        on_target_changed=_on_target_changed,
+                    )
+                if new_reader is None:
+                    status_code = 3
+                    break
+                reader = new_reader
+                printer = ProgressPrinter()
+                continue
+            except ScanStopped:
+                printer.done()
+                print("\n已中断，定点回扫断点已保存。", file=sys.stderr)
+                status_code = 130
+                stats = store.stats(scan_id)
+                break
+    finally:
+        printer.done()
+        try:
+            image_writer.sync()
+        except Exception:
+            pass
+        image_writer.close()
+        try:
+            reader.close()
+        except Exception:
+            pass
+
+    summary = stats or store.stats(scan_id)
+    end_status = (
+        "done" if status_code == 0 else
+        "device_lost" if status_code == 3 else
+        "interrupted" if status_code == 130 else
+        "error"
+    )
+    _log_surgical_end(scan_id, end_status, summary, status_code)
+    if status_code == 2:
+        print("\n定点回扫未完成：参数或过滤条件有误，队列未改动。", file=sys.stderr)
+    else:
+        print(f"\n定点回扫完成: {format_surgical_summary(summary)}", file=sys.stderr)
+    if status_code == 3:
+        print(
+            "断点已保存。重新插拔设备后重新执行同一条 surgical 命令即可续跑。",
+            file=sys.stderr,
+        )
+    elif status_code == 130:
+        print(
+            f"已中断。重新执行 `resilientdisk surgical {scan_id}` 可从断点继续。",
+            file=sys.stderr,
+        )
+    if not getattr(args, "no_export", False):
+        print("\n更新报告:", file=sys.stderr)
+        outputs = _generate_outputs(store, scan_id, report_dir, max_files=int(getattr(args, "web_files", 80)))
+        _print_outputs(outputs, report_dir)
+        _open_outputs(outputs, report_dir, args, kind="folder")
+    _print_log_path()
+    store.close()
+    return status_code
+
+
+def cmd_verify(args) -> int:
+    """镜像完整性自检：只读镜像文件，绝不打开任何物理设备。"""
+    store = Store(args.db)
+    row = store.get_scan(int(args.scan_id))
+    if row is None:
+        print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
+        store.close()
+        return 2
+    scan_id = int(row["id"])
+    eventlog.start(
+        avoid_drive=_source_drive_of_target(row["target"] or "", row["target_kind"])
+    )
+    config_data = json.loads(row["config_json"] or "{}")
+    explicit_image = getattr(args, "image", None)
+    if explicit_image:
+        image_path = Path(explicit_image).expanduser().resolve()
+    else:
+        configured = _image_path_from_config(config_data)
+        if configured is None and row["target_kind"] == "image" and row["target"]:
+            # 直接扫描 .img 时没有独立输出镜像，被扫描的这个镜像文件就是镜像。
+            configured = Path(str(row["target"]))
+        if configured is None:
+            print(
+                "该扫描没有记录镜像路径，请用 --image 指定要校验的镜像文件。",
+                file=sys.stderr,
+            )
+            store.close()
+            return 2
+        image_path = configured.expanduser().resolve()
+    if not image_path.is_file():
+        print(f"镜像文件不存在: {image_path}", file=sys.stderr)
+        store.close()
+        return 2
+    try:
+        sample_count = max(0, int(getattr(args, "sample_count", 32) or 0))
+    except (TypeError, ValueError):
+        print("--sample-count 必须是非负整数", file=sys.stderr)
+        store.close()
+        return 2
+    try:
+        result = image_verify.verify_image(
+            store, scan_id, image_path, sample_count=sample_count
+        )
+        store.update_scan(scan_id, verify_json=to_json(result, compact=True))
+        explicit_output = getattr(args, "output", None)
+        if explicit_output:
+            output = Path(explicit_output).expanduser()
+        else:
+            stored_dir = config_data.get("report_dir")
+            output = (
+                Path(stored_dir).expanduser()
+                if stored_dir
+                else _new_report_dir(scan_id)
+            )
+        outputs = image_verify.write_reports(result, output, scan_id=scan_id)
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"verify 失败: {exc}", file=sys.stderr)
+        store.close()
+        return 2
+    eventlog.info(
+        "VERIFY", "镜像完整性自检完成（只读镜像文件，不打开物理设备）",
+        scan_id=scan_id, image=str(image_path), ok=bool(result.get("ok")),
+        sha256=result.get("sha256"), image_size=result.get("image_size"),
+        sample_count=sample_count,
+        metadata_samples=(result.get("summary") or {}).get("metadata_samples", 0),
+        metadata_ok=(result.get("summary") or {}).get("metadata_ok", 0),
+        recovered_samples=(result.get("summary") or {}).get("recovered_samples", 0),
+        recovered_ok=(result.get("summary") or {}).get("recovered_ok", 0),
+        recovered_zero=(result.get("summary") or {}).get("recovered_zero", 0),
+    )
+    summary = result.get("summary") or {}
+    print(f"镜像完整性自检 #{scan_id}: {image_path}")
+    print(f"SHA-256: {result.get('sha256')}")
+    print(
+        f"结论: {'✅ 通过' if result.get('ok') else '❌ 未通过'}  "
+        f"元数据 {summary.get('metadata_ok', 0)}/{summary.get('metadata_samples', 0)}  "
+        f"找回 4K 样本 {summary.get('recovered_ok', 0)}/{summary.get('recovered_samples', 0)}"
+        f"（全零 {summary.get('recovered_zero', 0)}）"
+    )
+    for warning in result.get("warnings") or []:
+        print(f"  提示: {warning}")
+    for key, path in outputs.items():
+        print(f"  {key:8s} {Path(path).resolve()}")
+    _print_log_path()
+    store.close()
+    return 0 if result.get("ok") else 1
 
 
 def cmd_scans(args) -> int:
@@ -2032,6 +2714,25 @@ def cmd_info(args) -> int:
         ("健康/慢/坏", f"{human_size(stats.get('healthy_bytes'))} / {human_size(stats.get('slow_bytes'))} / {human_size(stats.get('bad_bytes'))}"),
         ("逃逸跳过", human_size(stats.get("escaped_bytes"))),
         ("补扫找回", human_size(stats.get("rescued_bytes"))),
+        (
+            "定点找回",
+            f"{human_size(stats.get('surgical_recovered_bytes'))}"
+            f"（4K 手术，任务 {stats.get('surgical_done_jobs', 0)}/{stats.get('surgical_jobs', 0)}）",
+        ),
+        (
+            "内联找回",
+            f"{human_size(stats.get('inline_surgical_recovered_bytes'))}"
+            f"（降级事件 {stats.get('inline_surgical_events', 0)} 次，"
+            f"确认坏 {human_size(stats.get('inline_surgical_bad_bytes'))}）",
+        ),
+        (
+            "深度找回合计",
+            human_size(
+                int(stats.get("rescued_bytes") or 0)
+                + int(stats.get("surgical_recovered_bytes") or 0)
+                + int(stats.get("inline_surgical_recovered_bytes") or 0)
+            ),
+        ),
         (
             "第二轮补扫",
             f"{stats.get('rescan_done_jobs', 0)}/{stats.get('rescan_jobs', 0)} 个区间，"
@@ -2590,6 +3291,41 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--escape-max-step", default=None, help="逃逸最大跳跃步长（默认 32M；--make-image 默认 4M）")
     p.add_argument("--probe-size", default="4K", help="逃逸/健康试探块大小（默认 4K）")
     p.add_argument(
+        "--forced-escape-step", default="4M",
+        help="健康检查确认设备在线后强制逃逸的起始跳跃步长（默认 4M，可设 8M）",
+    )
+    p.add_argument(
+        "--inline-surgical", action="store_true", default=False,
+        help=(
+            "V1.2.0：512K 读取失败且三态健康检查确认设备在线时，仅对当前块临时降级到 "
+            "4K 重读（默认关闭；濒死设备、512K 已出现大量坏块时推荐）"
+        ),
+    )
+    p.add_argument(
+        "--inline-surgical-step", default="4K",
+        help="内联 4K 降级步长（默认 4K）",
+    )
+    p.add_argument(
+        "--inline-surgical-max-bytes", default="1M",
+        help="单个 512K 块最多降级扫描的字节数（默认 1M；超过部分直接标 bad 交给 surgical）",
+    )
+    p.add_argument(
+        "--inline-surgical-escape-after", type=int, default=8,
+        help="连续 N 个块进入内联降级后强制按 --forced-escape-step 逃逸并转入 Pass 2（默认 8）",
+    )
+    p.add_argument(
+        "--inline-surgical-fail-stop", type=int, default=16,
+        help="单个块内连续 N 个 4K 失败后提前终止降级，剩余部分直接标 bad（默认 16）",
+    )
+    p.add_argument(
+        "--inline-surgical-pause-every", type=int, default=0,
+        help="内联降级期间每成功读取 N 个 4K 后主动暂停（默认 0 = 不启用）",
+    )
+    p.add_argument(
+        "--inline-surgical-pause-seconds", type=float, default=0.5,
+        help="内联降级主动暂停秒数（默认 0.5）；计入 inline_surgical_cooldown_s，不计入 io_elapsed_s",
+    )
+    p.add_argument(
         "--lost-after", type=int, default=3,
         help="连续 N 次失败后强制卷健康检查（IOCTL_STORAGE_CHECK_VERIFY / LBA 0，默认 3）",
     )
@@ -2638,6 +3374,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--mountvol-reset", action="store_true", default=False,
         help="探测连续 ACCESS_DENIED 时执行 mountvol <盘符>: /D（默认关闭：会移除盘符，"
              "濒死设备通常只能靠人工拔插恢复）",
+    )
+    p.add_argument(
+        "--mountvol-scrub", action="store_true", default=False,
+        help="掉盘降级人工前执行一次 mountvol /R 清理幽灵盘符（安全模式会自动执行）",
     )
     p.add_argument(
         "--manual-wait", type=float, default=DEFAULT_MANUAL_WAIT_S,
@@ -2689,10 +3429,126 @@ def build_parser() -> argparse.ArgumentParser:
         help="探测连续 ACCESS_DENIED 时执行 mountvol <盘符>: /D（默认关闭）",
     )
     p.add_argument(
+        "--mountvol-scrub", action="store_true", default=False,
+        help="掉盘降级人工前执行一次 mountvol /R 清理幽灵盘符（安全模式会自动执行）",
+    )
+    p.add_argument(
+        "--forced-escape-step", default=None,
+        help="覆盖强制逃逸步长（默认沿用扫描配置 4M，可设 8M）",
+    )
+    p.add_argument(
         "--manual-wait", type=float, default=DEFAULT_MANUAL_WAIT_S,
         help="人工拔插提示的最长等待秒数（默认 600 = 10 分钟，0 = 永久等待）",
     )
     p.set_defaults(func=cmd_resume)
+
+    p = sub.add_parser(
+        "surgical", parents=[common],
+        help="4K 极限定点回扫：只重读已知坏块，把能读的 4K 片段救回 .img",
+        description=(
+            "4K 极限定点回扫：只重读已知坏块，把能读的 4K 片段写回 .img。\n"
+            "进度百分比与“累计”为累计口径；“本次”、均速与 ETA 按本次会话计算。\n"
+            "濒死设备建议使用 --surgical-pause-every 64 --surgical-pause-seconds 1.0 "
+            "降低掉盘频率。"
+        ),
+        epilog=(
+            "示例:\n"
+            "  resilientdisk surgical 2\n"
+            "  resilientdisk surgical 2 --surgical-pause-every 64 --surgical-pause-seconds 1.0\n"
+            "  resilientdisk surgical 2 --offset-start 64M --offset-end 128M\n"
+            "  resilientdisk surgical 2 --file \"\\DCIM\\100.MOV\"\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("scan_id", type=int, help="扫描记录 ID")
+    p.add_argument(
+        "--image", default=None,
+        help="写回/续写的 .img（默认沿用扫描已有镜像；没有则新建 surgical_scan<id>.img）",
+    )
+    p.add_argument("--step", default="4K", help="定点读取步长（默认 4K）")
+    p.add_argument("--timeout", type=float, default=3.0, help="单次读取超时秒数（默认 3）")
+    p.add_argument("--retries", type=int, default=0, help="单个 4K 重试次数（默认 0）")
+    p.add_argument("--cooldown", type=float, default=0.0, help="失败后冷却秒数（默认 0，不冷却）")
+    p.add_argument("--max-bytes", default="0", help="本次最多回扫字节数（抽样/限时）")
+    p.add_argument(
+        "--surgical-pause-every", type=int, default=0,
+        help=(
+            "每成功读取 N 个块后主动暂停 pause-seconds 秒（默认 0 = 不启用）；"
+            "濒死设备建议 --surgical-pause-every 64 --surgical-pause-seconds 1.0 降低掉盘频率"
+        ),
+    )
+    p.add_argument(
+        "--surgical-pause-seconds", type=float, default=2.0,
+        help="主动暂停的秒数（默认 2.0）；暂停时间计入冷却、不计入 IO 耗时/均速",
+    )
+    p.add_argument(
+        "--offset-start", default=None,
+        help="只重扫该字节偏移起的坏块（支持 4K/64M 等写法，默认从 0 开始）",
+    )
+    p.add_argument(
+        "--offset-end", default=None,
+        help="只重扫到该字节偏移为止的坏块（半开区间 [offset-start, offset-end)）",
+    )
+    p.add_argument(
+        "--file", default=None,
+        help="只重扫与指定文件 Runlist 相交的坏块（路径来自 files 表；可按全路径或路径后缀匹配）",
+    )
+    p.add_argument(
+        "--output-dir", "--out", dest="output_dir",
+        help="报告输出目录（默认复用扫描创建时的目录）",
+    )
+    p.add_argument("--no-open", action="store_true", help="生成报告后不自动打开文件夹")
+    p.add_argument("--no-export", action="store_true", help="结束后不重新生成报告")
+    p.add_argument("--web-files", type=int, default=80)
+    p.add_argument(
+        "--auto-reset", dest="auto_reset", action="store_true", default=True,
+        help="定点回扫掉盘后自动尝试 USB 软复位（默认开启）",
+    )
+    p.add_argument(
+        "--no-auto-reset", dest="auto_reset", action="store_false",
+        help="掉盘后不尝试软复位，直接提示人工拔插",
+    )
+    p.add_argument("--reset-wait", type=float, default=None, help="复位后等待就绪的超时秒数（默认 15）")
+    p.add_argument("--auto-reset-wait", type=float, default=None, help="[兼容保留] 等价于 --reset-wait")
+    p.add_argument("--auto-reset-attempts", type=int, default=1, help="软复位尝试次数（默认 1）")
+    p.add_argument(
+        "--reset-fail-limit", type=int, default=DEFAULT_RESET_FAIL_LIMIT,
+        help="软复位连续失败 N 次后熔断（默认 1；0 = 不熔断）",
+    )
+    p.add_argument(
+        "--mountvol-reset", action="store_true", default=False,
+        help="探测连续 ACCESS_DENIED 时执行 mountvol <盘符>: /D（默认关闭）",
+    )
+    p.add_argument(
+        "--mountvol-scrub", action="store_true", default=False,
+        help="掉盘降级人工前执行一次 mountvol /R（安全模式会自动执行）",
+    )
+    p.add_argument(
+        "--manual-wait", type=float, default=DEFAULT_MANUAL_WAIT_S,
+        help="人工拔插提示的最长等待秒数（默认 600 = 10 分钟，0 = 永久）",
+    )
+    p.add_argument("--allow-large", action="store_true", help="目标 >128GB 时不再询问")
+    p.add_argument("--yes", "-y", action="store_true", help="跳过确认")
+    p.set_defaults(func=cmd_surgical)
+
+    p = sub.add_parser(
+        "verify", parents=[common],
+        help="镜像完整性自检：SHA-256 / 元数据偏移 / 先判坏后找回的 4K 非零（不打开物理设备）",
+    )
+    p.add_argument("scan_id", type=int, help="扫描记录 ID")
+    p.add_argument(
+        "--image", default=None,
+        help="要校验的镜像文件（默认复用扫描记录中的镜像路径）",
+    )
+    p.add_argument(
+        "--output", "--out", dest="output", default=None,
+        help="输出目录，或 .json/.md 文件基名（默认复用扫描报告目录）",
+    )
+    p.add_argument(
+        "--sample-count", type=int, default=32,
+        help="抽检的“先判坏后找回”4K 区间数量（默认 32）",
+    )
+    p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("scans", parents=[common], help="列出扫描记录")
     p.add_argument("--limit", type=int, default=30)

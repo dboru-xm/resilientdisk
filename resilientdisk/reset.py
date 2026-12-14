@@ -955,6 +955,92 @@ def mountvol_dismount(
     return False, f"{command_text} 返回码 {completed.returncode}: {output[-360:]}"
 
 
+def mountvol_remove_stale(dry_run: bool = False, timeout: float = 30.0) -> tuple[bool, str]:
+    """``mountvol /R``：清理“卷已不在系统中”的失效挂载点（幽灵盘符）。
+
+    与 ``mountvol <盘符>: /D`` 不同，``/R`` 不会删除任何**现存**卷的盘符：
+    它只移除指向已不存在的卷的挂载点/注册表项，正是多次假死拔插后
+    “设备管理器能看到、此电脑没盘符”的一键修复动作。
+
+    需要管理员权限；只改挂载点，不格式化、不写源设备数据。
+    """
+    command_text = "mountvol /R"
+    if dry_run:
+        eventlog.info("RESET_MOUNTVOLR", "dry-run：未执行失效挂载点清理", cmd=command_text)
+        return True, f"{command_text}（dry-run，未执行）"
+    if not winio.is_admin():
+        return False, "需要管理员权限"
+    executable = shutil.which("mountvol") or os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "mountvol.exe"
+    )
+    if not os.path.exists(executable):
+        return False, "mountvol 不存在（仅 Windows 10/11 支持）"
+    try:
+        completed = subprocess.run(
+            [executable, "/R"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=max(5.0, float(timeout)),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        eventlog.exception("RESET_MOUNTVOLR", exc, "mountvol /R 调用异常", cmd=command_text)
+        return False, f"mountvol /R 调用失败: {exc}"
+    output = ((completed.stdout or "") + "\n" + (completed.stderr or "")).strip()
+    ok = completed.returncode == 0
+    if ok:
+        eventlog.info(
+            "RESET_MOUNTVOLR", "已清理失效卷挂载点（mountvol /R）",
+            cmd=command_text, returncode=0, output=output[-240:],
+        )
+        return True, f"{command_text} 成功"
+    eventlog.warn(
+        "RESET_MOUNTVOLR", "清理失效卷挂载点失败",
+        cmd=command_text, returncode=int(completed.returncode), output=output[-360:],
+    )
+    return False, f"{command_text} 返回码 {completed.returncode}: {output[-360:]}"
+
+
+def auto_clean_stale_mounts(dry_run: bool = False) -> tuple[bool, str, bool]:
+    """仅**安全模式**下自动执行 ``mountvol /R``；返回 (ok, message, executed)。
+
+    安全模式是唯一安全的清理窗口：此时没有程序占用卷挂载点，清理后重启即可。
+    正常模式下不做任何操作，把决定权交给用户（``--mountvol-scrub`` 或
+    ``fix_drive_letter.bat``），避免在正在抢救的设备上误删挂载点。
+    """
+    try:
+        safe = winio.is_safe_mode()
+    except Exception:
+        safe = False
+    if not safe:
+        return (
+            False,
+            "当前不是安全模式，跳过 mountvol /R（需要时用 --mountvol-scrub "
+            "或双击 fix_drive_letter.bat）",
+            False,
+        )
+    ok, message = mountvol_remove_stale(dry_run=dry_run)
+    return ok, message, True
+
+
+def _with_stale_cleanup(result: "ResetResult") -> "ResetResult":
+    """软复位最终失败时，若处于安全模式则顺手清一次幽灵盘符（只一次）。"""
+    if result.ok:
+        return result
+    try:
+        ok, message, executed = auto_clean_stale_mounts()
+    except Exception:  # 清理失败不能掩盖原始复位错误
+        return result
+    if executed:
+        result.message = (
+            f"{result.message}；已在安全模式自动执行 mountvol /R："
+            f"{'成功' if ok else message}"
+        )
+    return result
+
+
 def soft_reset(
     path: str,
     reset_wait_s: float = 15.0,
@@ -1132,7 +1218,7 @@ def soft_reset(
                 last_probe_method=(ready.last or {}).get("method"),
                 fallback="已降级为人工拔插提示",
             )
-            return ResetResult(
+            return _with_stale_cleanup(ResetResult(
                 False, method,
                 f"{message}；连续 ERROR_ACCESS_DENIED，已执行 "
                 f"mountvol {target_letter}: /D 强制卸载旧挂载点，但 "
@@ -1141,7 +1227,7 @@ def soft_reset(
                 poll_attempts=ready.attempts,
                 poll_elapsed_s=ready.elapsed_s,
                 last_probe=ready.last,
-            )
+            ))
         if state["denied_at"] is not None:
             # V1.0.1 默认路径：连续 ACCESS_DENIED 但**没有**动挂载点。
             eventlog.error(
@@ -1156,7 +1242,7 @@ def soft_reset(
                 last_probe_method=(ready.last or {}).get("method"),
                 fallback="已降级为人工拔插提示",
             )
-            return ResetResult(
+            return _with_stale_cleanup(ResetResult(
                 False, method,
                 f"{message}；连续 ERROR_ACCESS_DENIED(5)，旧卷挂载点已死锁。"
                 f"为避免删除盘符，未执行 mountvol（需要时加 --mountvol-reset），"
@@ -1166,7 +1252,7 @@ def soft_reset(
                 poll_attempts=ready.attempts,
                 poll_elapsed_s=ready.elapsed_s,
                 last_probe=ready.last,
-            )
+            ))
         eventlog.error(
             "RESET_FAIL", "复位命令已下发，但等待设备就绪超时",
             method=method, attempts=ready.attempts,
@@ -1176,7 +1262,7 @@ def soft_reset(
             last_probe_message=str((ready.last or {}).get("message") or "")[:200] or None,
             fallback="已降级为人工拔插提示",
         )
-        return ResetResult(
+        return _with_stale_cleanup(ResetResult(
             False, method,
             f"{message}；但 {reset_wait_s:g}s 内设备未重新枚举就绪（{detail}），"
             f"已降级为人工拔插提示",
@@ -1184,7 +1270,7 @@ def soft_reset(
             poll_attempts=ready.attempts,
             poll_elapsed_s=ready.elapsed_s,
             last_probe=ready.last,
-        )
+        ))
 
     # 1) 用户提供的 InstanceID（健康插入时捕获的物理磁盘 PNPDeviceID）
     if instance_id:
@@ -1215,7 +1301,7 @@ def soft_reset(
             errors="；".join(errors)[:600] or None,
         )
         if errors:
-            return ResetResult(False, "failed", "；".join(errors), None)
+            return _with_stale_cleanup(ResetResult(False, "failed", "；".join(errors), None))
         return ResetResult(
             False,
             "not_usb",
@@ -1253,4 +1339,4 @@ def soft_reset(
         path=path, errors="；".join(errors)[:900],
         target=target.describe() if target else None,
     )
-    return ResetResult(False, "failed", "；".join(errors), target)
+    return _with_stale_cleanup(ResetResult(False, "failed", "；".join(errors), target))

@@ -24,6 +24,12 @@ BOUNDARY_NOTES = [
     "标记为“逃逸模式跳过”的坏区是保守估计：该区间未逐 4K 验证，边界可能比实际坏区略大。",
     "第二轮回头补扫会用 4KB 步长重新验证逃逸区间；确认可读的片段已从坏块表剔除，"
     "并回写到镜像对应位置。补扫未能恢复的 4KB 片段仍保留为坏块。",
+    "统计口径：rescued_bytes 是 Pass 2（第一轮逃逸区间的自动补扫）找回的字节；"
+    "surgical_recovered_bytes 是显式 surgical 命令对 bad_blocks 的 4K 定点重扫找回的字节；"
+    "inline_surgical_recovered_bytes 是 V1.2.0 扫描期间 512K 失败后在线降级到 4K 找回的字节。"
+    "三类独立记账、互不包含，也不重复计入；"
+    "深度找回合计 = rescued_bytes + surgical_recovered_bytes + inline_surgical_recovered_bytes。",
+    "4K 定点回扫后，原 512K 坏区被切碎为更精确的 4K 粒度坏块，区域数会上升，属正常现象。",
     "文件→LBA 映射来自当前文件系统元数据；已删除文件的残留映射（阶段三）不在本报告内。",
     "所有偏移均为目标区域（卷/分区/镜像）内的相对字节偏移，LBA = 偏移 // 扇区大小。",
 ]
@@ -137,6 +143,28 @@ def collect(store, scan_id: int, gap: int = 0, max_files: int = 20_000) -> dict:
         "stats": stats,
         "summary": summary,
         "rescan": store.rescan_summary(scan_id),
+        "surgical": store.surgical_summary(scan_id),
+        "recovery_accounting": {
+            "rescued_bytes": {
+                "value": int(stats.get("rescued_bytes") or 0),
+                "source": "Pass 2 自动补扫（第一轮逃逸区间）",
+                "field": "stats.rescued_bytes",
+            },
+            "surgical_recovered_bytes": {
+                "value": int(stats.get("surgical_recovered_bytes") or 0),
+                "source": "显式 surgical 命令对 bad_blocks 的 4K 定点重扫",
+                "field": "stats.surgical_recovered_bytes",
+            },
+            "inline_surgical_recovered_bytes": {
+                "value": int(stats.get("inline_surgical_recovered_bytes") or 0),
+                "source": "V1.2.0 扫描期间 512K 失败且设备在线时的内联 4K 降级",
+                "field": "stats.inline_surgical_recovered_bytes",
+            },
+            "combined_bytes": int(stats.get("rescued_bytes") or 0)
+            + int(stats.get("surgical_recovered_bytes") or 0)
+            + int(stats.get("inline_surgical_recovered_bytes") or 0),
+            "note": "三类找回独立记账、互不包含，也不重复计入；深度找回合计为三者之和。",
+        },
         "bad_blocks": block_items,
         "clusters": [c.to_dict() for c in clusters],
         "files": files,
@@ -206,6 +234,9 @@ def export_markdown(store, scan_id: int, path: str | Path, gap: int = 0, top: in
     scan = data["scan"]
     summary = data["summary"]
     stats = data["stats"]
+    rescued = int(stats.get("rescued_bytes") or 0)
+    surgical = int(stats.get("surgical_recovered_bytes") or 0)
+    inline = int(stats.get("inline_surgical_recovered_bytes") or 0)
     lines = [
         f"# ResilientDisk 扫描报告 #{scan['id']}",
         "",
@@ -227,12 +258,22 @@ def export_markdown(store, scan_id: int, path: str | Path, gap: int = 0, top: in
         f"| 不可读（补扫后确认） | {human_size(summary['bad_bytes'])} |",
         f"| 补扫找回 | {human_size(stats.get('rescued_bytes'))} |",
         f"| 第二轮确认坏块 | {human_size(stats.get('rescan_bad_bytes'))} |",
+        f"| 定点找回（4K 手术） | {human_size(stats.get('surgical_recovered_bytes'))} |",
+        f"| 内联找回（扫描内 512K→4K 降级） | {human_size(inline)} |",
+        f"| 深度找回合计 | {human_size(rescued + surgical + inline)}"
+        f"（补扫 {human_size(rescued)} / 定点 {human_size(surgical)} / 内联 {human_size(inline)}） |",
         f"| 跳过黑名单文件 | {human_size(stats.get('skipped_bytes'))} |",
         f"| 平均速度 | {human_size(stats.get('rate_bps'))}/s |",
         f"| 耗时 | {stats.get('elapsed_s', 0)} s |",
         f"| 坏块/慢块 | {summary['bad_blocks']} / {summary['slow_blocks']} |",
         f"| 坏块/慢块区域 | {summary['cluster_count']} 个，共 {human_size(summary['cluster_bytes'])} |",
         f"| 受影响文件 | {summary['files_affected']} / {summary['files_total']} |",
+        "",
+        "> 统计口径：`rescued_bytes` 是 Pass 2（第一轮逃逸区间的自动补扫）找回的字节；"
+        "`surgical_recovered_bytes` 是显式 `surgical` 命令对 `bad_blocks` 的 4K 定点重扫找回的字节；"
+        "`inline_surgical_recovered_bytes` 是扫描期间 512K 失败后在线降级到 4K 找回的字节。"
+        "三类独立记账、互不包含，也不重复计入；"
+        "深度找回合计 = `rescued_bytes` + `surgical_recovered_bytes` + `inline_surgical_recovered_bytes`。",
         "",
         *(
             [
@@ -244,6 +285,8 @@ def export_markdown(store, scan_id: int, path: str | Path, gap: int = 0, top: in
             else []
         ),
         "## 坏块 / 慢块区域",
+        "",
+        "> 4K 定点回扫后，原 512K 坏区被切碎为更精确的 4K 粒度坏块，区域数会上升，属正常现象。",
         "",
     ]
     if data["clusters"]:
@@ -274,7 +317,22 @@ def export_markdown(store, scan_id: int, path: str | Path, gap: int = 0, top: in
         lines += ["", "## 解析提示", ""]
         lines += [f"- {warning}" for warning in data["warnings"]]
 
-    lines += ["", "## 边界声明", ""]
+    lines += [
+        "",
+        "## 统计口径",
+        "",
+        "| 类别 | 字段 | 触发方式 | 口径说明 |",
+        "|---|---|---|---|",
+        "| 补扫找回 | `rescued_bytes` | Pass 2 自动补扫 | 第一轮逃逸区间进入 `rescan_queue`，第一轮结束后按 4K 自动补扫找回 |",
+        "| 定点找回 | `surgical_recovered_bytes` | 显式 `surgical` 命令 | 用户对 `bad_blocks` 做 4K 定点回扫找回，可按偏移/文件过滤 |",
+        "| 内联找回 | `inline_surgical_recovered_bytes` | V1.2.0 扫描内 `--inline-surgical` | 扫描时 512K 块失败且设备在线，仅对该块临时降级 4K 找回 |",
+        "",
+        "> 三类找回独立记账、互不包含，也不重复计入；"
+        "深度找回合计 = 三者之和。",
+        "",
+        "## 边界声明",
+        "",
+    ]
     lines += [f"- {note}" for note in data["boundary_notes"]]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

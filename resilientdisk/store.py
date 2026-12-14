@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS scans (
     resume_region INTEGER DEFAULT 0,
     resume_offset INTEGER DEFAULT 0,
     resume_pass INTEGER DEFAULT 1,
+    verify_json TEXT DEFAULT '',
     error TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS rescan_queue (
@@ -64,9 +65,26 @@ CREATE TABLE IF NOT EXISTS device_bindings (
     label TEXT DEFAULT '',
     filesystem TEXT DEFAULT '',
     total_bytes INTEGER DEFAULT 0,
+    volume_serial INTEGER DEFAULT 0,
     captured_at TEXT DEFAULT '',
     updated_at TEXT DEFAULT ''
 );
+-- v1.1.0：4K 定点回扫（surgical）队列；按 (scan_id, image) 维护游标，支持断点续传。
+CREATE TABLE IF NOT EXISTS surgical_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    image TEXT DEFAULT '',
+    filter_key TEXT DEFAULT '',
+    start INTEGER NOT NULL,
+    end INTEGER NOT NULL,
+    cursor INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'pending',
+    recovered_bytes INTEGER DEFAULT 0,
+    bad_bytes INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT '',
+    updated_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_surgical_scan ON surgical_queue(scan_id, image, status, start);
 CREATE TABLE IF NOT EXISTS bad_blocks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER NOT NULL,
@@ -81,6 +99,16 @@ CREATE TABLE IF NOT EXISTS bad_blocks (
     created_at TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_bad_scan_start ON bad_blocks(scan_id, start);
+-- v1.2.0：被确认可读并找回的区间历史（Pass 2 / surgical / inline surgical），供 verify 抽检。
+CREATE TABLE IF NOT EXISTS recovered_ranges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    end INTEGER NOT NULL,
+    source TEXT DEFAULT '',
+    created_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_recovered_scan ON recovered_ranges(scan_id, start);
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER NOT NULL,
@@ -103,11 +131,19 @@ _SCAN_FIELDS = {
     "label", "fs_type", "sector_size", "cluster_size", "total_bytes", "updated_at",
     "finished_at", "status", "config_json", "stats_json", "plan_path", "plan_regions",
     "plan_bytes", "resume_region", "resume_offset", "resume_pass", "error",
+    # v1.1.0：盘符漂移纠正后允许把 target 更新为新盘符路径
+    "target",
+    # v1.2.0：verify 子命令结果
+    "verify_json",
 }
 
 _RESCAN_FIELDS = {
     "start", "end", "cursor", "status", "pass", "recovered_bytes", "bad_bytes",
     "region_idx", "label", "updated_at",
+}
+
+_SURGICAL_FIELDS = {
+    "start", "end", "cursor", "status", "recovered_bytes", "bad_bytes", "updated_at",
 }
 
 
@@ -189,6 +225,13 @@ class Store:
             },
             "scans": {
                 "resume_pass": "INTEGER DEFAULT 1",
+                "verify_json": "TEXT DEFAULT ''",
+            },
+            "device_bindings": {
+                "volume_serial": "INTEGER DEFAULT 0",
+            },
+            "surgical_queue": {
+                "filter_key": "TEXT DEFAULT ''",
             },
         }
         for table, columns in additions.items():
@@ -346,8 +389,13 @@ class Store:
         label: str = "",
         filesystem: str = "",
         total_bytes: int = 0,
+        volume_serial: int = 0,
     ) -> str:
-        """保存“盘符 → 物理磁盘 PNPDeviceID / USB 父设备”绑定。"""
+        """保存“盘符 → 物理磁盘 PNPDeviceID / USB 父设备”绑定。
+
+        ``volume_serial`` 是卷序列号，V1.1.0 用于盘符漂移时的兜底匹配
+        （设备换了 USB 口后 InstanceID 可能变，但卷序列号不变）。
+        """
         key = self._volume_key(volume)
         if not key:
             raise ValueError("卷标识不能为空")
@@ -355,9 +403,9 @@ class Store:
         self._conn.execute(
             """INSERT INTO device_bindings
                    (volume, target, disk_instance, usb_instance, hub_instance,
-                    disk_number, is_usb, label, filesystem, total_bytes,
+                    disk_number, is_usb, label, filesystem, total_bytes, volume_serial,
                     captured_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(volume) DO UPDATE SET
                     target = excluded.target,
                     disk_instance = excluded.disk_instance,
@@ -368,6 +416,7 @@ class Store:
                     label = excluded.label,
                     filesystem = excluded.filesystem,
                     total_bytes = excluded.total_bytes,
+                    volume_serial = excluded.volume_serial,
                     updated_at = excluded.updated_at""",
             (
                 key,
@@ -380,6 +429,7 @@ class Store:
                 label,
                 filesystem,
                 int(total_bytes),
+                int(volume_serial),
                 now,
                 now,
             ),
@@ -636,11 +686,47 @@ class Store:
             ),
         )
 
-    def resolved_bad_range(self, scan_id: int, start: int, end: int) -> int:
+    def record_recovered_range(
+        self, scan_id: int, start: int, end: int, source: str = "", commit: bool = True
+    ) -> None:
+        """记录“先判坏后找回”的区间，供 verify 抽检与报告追溯。"""
+        start, end = int(start), int(end)
+        if end <= start:
+            return
+        self._conn.execute(
+            """INSERT INTO recovered_ranges (scan_id, start, end, source, created_at)
+               VALUES (?,?,?,?,?)""",
+            (int(scan_id), start, end, str(source or ""), now_iso()),
+        )
+        if commit:
+            self._conn.commit()
+
+    def recovered_ranges(self, scan_id: int, source: str | None = None) -> list[sqlite3.Row]:
+        if source is None:
+            return list(
+                self._conn.execute(
+                    "SELECT * FROM recovered_ranges WHERE scan_id = ? ORDER BY start, id",
+                    (int(scan_id),),
+                )
+            )
+        return list(
+            self._conn.execute(
+                """SELECT * FROM recovered_ranges
+                   WHERE scan_id = ? AND source = ? ORDER BY start, id""",
+                (int(scan_id), str(source)),
+            )
+        )
+
+    def resolved_bad_range(
+        self, scan_id: int, start: int, end: int, source: str = ""
+    ) -> int:
         """第二轮补扫读到健康数据后，从坏块表中剔除对应区间。
 
         逃逸模式记录的坏区是保守估计；补扫确认其中某些 4K 可读后，报告应只保留
         真正读不出来的片段。返回被调整的坏块行数。
+
+        V1.2.0：在裁剪前把真正被这次找回覆盖的坏块交集写入 ``recovered_ranges``，
+        供 ``verify`` 抽检“先判坏后找回”的 4K 区间。
         """
         start, end = int(start), int(end)
         if end <= start:
@@ -654,8 +740,12 @@ class Store:
         )
         if not rows:
             return 0
+        recovered_now: list[tuple[int, int]] = []
         for row in rows:
             rs, re_ = int(row["start"]), int(row["end"])
+            hit_start, hit_end = max(rs, start), min(re_, end)
+            if hit_end > hit_start:
+                recovered_now.append((hit_start, hit_end))
             if rs < start:
                 self._conn.execute(
                     "UPDATE bad_blocks SET end = ? WHERE id = ?", (start, int(row["id"]))
@@ -668,6 +758,10 @@ class Store:
                 )
             else:
                 self._conn.execute("DELETE FROM bad_blocks WHERE id = ?", (int(row["id"]),))
+        for hit_start, hit_end in recovered_now:
+            self.record_recovered_range(
+                scan_id, hit_start, hit_end, source=source, commit=False
+            )
         self._conn.commit()
         return len(rows)
 
@@ -680,6 +774,121 @@ class Store:
             (int(scan_id), int(start), int(end)),
         ).fetchone()
         return row is not None
+
+    # ---- 4K 定点回扫（surgical）队列 ------------------------------
+    def ensure_surgical_queue(
+        self, scan_id: int, image: str = "", ranges=None, filter_key: str = ""
+    ) -> int:
+        """为一次扫描准备 surgical 队列；已有队列则直接复用（断点续传）。
+
+        队列按 ``scan_id`` 唯一维护：如果调用方换了镜像路径，或者换了过滤条件
+        （``filter_key``，如 ``--offset-start/--offset-end/--file``），说明进度
+        语义已变，此时清空旧队列，用调用方传入的当前命中区间重建——已经找回的
+        区间早已从坏块表剔除，重建不会重复扫。完成一次带过滤的扫描后，再执行
+        不带过滤的命令（``filter_key=""``）会重建为全部剩余坏块，继续扫剩下的。
+
+        返回本次新建的任务数（复用已有队列时返回 0）。
+        """
+        scan_id = int(scan_id)
+        wanted = (str(image or ""), str(filter_key or ""))
+        signatures = {
+            (str(row["image"] or ""), str(row["filter_key"] or ""))
+            for row in self._conn.execute(
+                "SELECT DISTINCT image, filter_key FROM surgical_queue WHERE scan_id = ?",
+                (scan_id,),
+            )
+        }
+        if signatures and signatures != {wanted}:
+            self._conn.execute("DELETE FROM surgical_queue WHERE scan_id = ?", (scan_id,))
+            self._conn.commit()
+        existing = self._conn.execute(
+            """SELECT COUNT(*) AS n FROM surgical_queue
+               WHERE scan_id = ? AND image = ? AND filter_key = ?""",
+            (scan_id, wanted[0], wanted[1]),
+        ).fetchone()
+        if existing and int(existing["n"]) > 0:
+            return 0
+        now = now_iso()
+        rows = []
+        for start, end in ranges or []:
+            start, end = int(start), int(end)
+            if end <= start:
+                continue
+            rows.append(
+                (
+                    scan_id, wanted[0], wanted[1], start, end, start, "pending",
+                    0, 0, now, now,
+                )
+            )
+        if rows:
+            self._conn.executemany(
+                """INSERT INTO surgical_queue
+                       (scan_id, image, filter_key, start, end, cursor, status,
+                        recovered_bytes, bad_bytes, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                rows,
+            )
+            self._conn.commit()
+        return len(rows)
+
+    def pending_surgicals(self, scan_id: int, image: str = "") -> list[sqlite3.Row]:
+        return list(
+            self._conn.execute(
+                """SELECT * FROM surgical_queue
+                   WHERE scan_id = ? AND image = ? AND status IN ('pending','partial')
+                   ORDER BY start, id""",
+                (int(scan_id), str(image or "")),
+            )
+        )
+
+    def surgical_jobs(self, scan_id: int, image: str | None = None) -> list[sqlite3.Row]:
+        if image is None:
+            return list(
+                self._conn.execute(
+                    "SELECT * FROM surgical_queue WHERE scan_id = ? ORDER BY start, id",
+                    (int(scan_id),),
+                )
+            )
+        return list(
+            self._conn.execute(
+                "SELECT * FROM surgical_queue WHERE scan_id = ? AND image = ? ORDER BY start, id",
+                (int(scan_id), str(image or "")),
+            )
+        )
+
+    def update_surgical_job(self, job_id: int, **fields) -> None:
+        unknown = set(fields) - _SURGICAL_FIELDS
+        if unknown:
+            raise ValueError(f"未知定点回扫字段: {sorted(unknown)}")
+        if not fields:
+            return
+        fields.setdefault("updated_at", now_iso())
+        assignments = ", ".join(f"{key} = ?" for key in fields)
+        self._conn.execute(
+            f"UPDATE surgical_queue SET {assignments} WHERE id = ?",
+            (*fields.values(), int(job_id)),
+        )
+        self._conn.commit()
+
+    def surgical_summary(self, scan_id: int, image: str | None = None) -> dict:
+        sql = """SELECT COUNT(*) AS jobs,
+                        SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done_jobs,
+                        SUM(CASE WHEN status IN ('pending','partial') THEN 1 ELSE 0 END) AS pending_jobs,
+                        SUM(recovered_bytes) AS recovered_bytes,
+                        SUM(bad_bytes) AS bad_bytes
+                 FROM surgical_queue WHERE scan_id = ?"""
+        params: list = [int(scan_id)]
+        if image is not None:
+            sql += " AND image = ?"
+            params.append(str(image or ""))
+        row = self._conn.execute(sql, params).fetchone()
+        return {
+            "jobs": int(row["jobs"] or 0) if row else 0,
+            "done_jobs": int(row["done_jobs"] or 0) if row else 0,
+            "pending_jobs": int(row["pending_jobs"] or 0) if row else 0,
+            "recovered_bytes": int(row["recovered_bytes"] or 0) if row else 0,
+            "bad_bytes": int(row["bad_bytes"] or 0) if row else 0,
+        }
 
     # ---- 文件映射缓存 ---------------------------------------------
     def save_files(self, scan_id: int, entries, risky: set[str] | None = None) -> int:

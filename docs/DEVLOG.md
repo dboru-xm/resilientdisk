@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.0.1**（2026-12-11）。
+> 当前版本：**V1.2.0**（2026-12-14）。
 
 ---
 
@@ -24,6 +24,10 @@
 | 抢救增强 | pnputil 软复位/软重连 | ✅ 优先 `pnputil /restart-device`，Hub/SetupAPI 兜底 |
 | 抢救增强 | 软复位快速熔断（V1.0.1） | ✅ 失败 1 次即熔断，本次运行不再自动复位 |
 | 抢救增强 | mountvol 默认关闭（V1.0.1） | ✅ 不再主动删盘符，`--mountvol-reset` 可选 |
+| 抢救增强 | 4K 定点回扫（V1.1.0） | ✅ `resilientdisk surgical <id>`：只重读坏块，4K 步长，写回镜像，断点续传 |
+| 抢救增强 | 坏区不熔断（V1.1.0） | ✅ 盘符在 + LBA 0 可读 = 在线 → 4M/8M 强制逃逸；离线才熔断 |
+| 抢救增强 | 盘符漂移自动纠正（V1.1.0） | ✅ `resume`/重连按 InstanceID/卷序列号定位新盘符 |
+| 抢救增强 | 幽灵盘符清理（V1.1.0） | ✅ 安全模式自动 `mountvol /R`；`--mountvol-scrub` 手动开关 |
 | 统计正确性 | 冷却时间不计入耗时（V1.0） | ✅ `cooldown_s` 单独记账，从 elapsed/吞吐扣除；温柔模式慢块阈值 1500ms |
 | 无人值守 | 人工拔插 10 分钟超时（V1.0） | ✅ 超时自动保存断点并退出（`--manual-wait` 可调，0=永久） |
 | 文件系统 | exFAT 长文件名（V1.0） | ✅ 按 UTF-16 **字符数**截断 |
@@ -38,6 +42,23 @@
 
 ### 1.2 版本历史
 
+- **V1.2.0（2026-12-14）**：系列收官版，整合 V1.1.0 / V1.1.1 / V1.2.0。
+  新增 `scan --inline-surgical`（默认关闭）：512K 失败且设备在线时仅当前块临时降级
+  4K，支持 max-bytes / fail-stop / 连续 N 块逃逸 / 块内断点续传 / 主动冷却；
+  新增 `verify` 子命令（SHA-256、元数据抽检、先判坏后找回 4K 非零，不打开物理设备，
+  结果写 `scans.verify_json`）；报告统一三类找回 + 新增 `recovered_ranges` 追溯表。
+  测试 **269** 项。
+- **V1.1.1（2026-12-14）**：V1.1.0 `surgical` 真实实测后的体验与口径修补。
+  续传进度区分累计/本次（均速与 ETA 仍按本次会话，日志同步注明）；新增
+  `--surgical-pause-every/--surgical-pause-seconds` 主动冷却（不计入 IO 耗时）；
+  HTML 卡片合并为“深度找回合计”，Markdown/JSON 明确区分 `rescued_bytes` 与
+  `surgical_recovered_bytes`；新增 `--offset-start/--offset-end/--file` 过滤与
+  `surgical_queue.filter_key` 重建规则。测试 **248** 项。
+- **V1.1.0（2026-12-14）**：实测 131 次掉盘后的问题修复与定点回扫。
+  新增 `surgical` 子命令（4K 定点回扫、断点续传、写回 `.img`、修正坏块表）；
+  健康检查改为“盘符 + LBA 0”三态判定，设备在线时强制 4M/8M 逃逸让 Pass 2 真正跑起来；
+  盘符漂移按 InstanceID / 卷序列号自动纠正；安全模式自动 `mountvol /R` 与
+  `--mountvol-scrub`；README 明确三条最佳实践。测试 **237** 项。
 - **V1.0.1（2026-12-11）**：真实濒死录音笔实测后的收尾版。
   软复位失败 1 次即熔断、默认关闭 `mountvol /D`、人工提示加入磁盘管理说明、
   >128 GB 防呆、镜像空间预检加强；补充“幽灵盘符一键清理”脚本
@@ -112,13 +133,20 @@ Windows 对卷/磁盘句柄的读取有扇区对齐要求，未对齐会返回 `
   `ERROR_DEVICE_HARDWARE_ERROR`，或 `GetLogicalDrives()` 显示卷盘符已消失；
 - 连续失败达到 `--lost-after`（默认 3）次（或遇到 `ERROR_NOT_READY(21)` /
   `ERROR_NO_MEDIA_IN_DRIVE(1112)` / `ERROR_GEN_FAILURE` / `ERROR_IO_DEVICE` 这类设备级错误）时，
-  **强制做一次卷健康检查**：重新 `CreateFile` 打开卷句柄并发送
-  `IOCTL_STORAGE_CHECK_VERIFY`；驱动不支持该 IOCTL 时退化为读取 LBA 0（短超时、整扇区）。
-  这就是“假死挂载”熔断：盘符还在、`GetLogicalDrives()` 也正常，但卷已经不可用时，
-  检查会返回错误，扫描立即保存断点并进入 `device_lost`，**不会把它当成普通坏块零填充逃逸**；
-- 健康检查通过后，普通模式仍会回到“最近一次成功读取的位置”做 4K 回读；
-  **健康位置也读不出才判定掉盘**，避免把一大片坏区误判为整盘掉线；
-  温柔模式跳过这一步额外的 4K 读，只保留开销更小的 IOCTL 健康检查；
+  **强制做一次卷健康检查**。V1.1.0 起健康检查返回三态信息：
+  `drive_letter`（盘符是否还在）、`check_verify_ok`、`lba0_ok`（真实读取 LBA 0 是否成功）；
+  `online = 盘符在 && (check_verify_ok || lba0_ok)`；
+- **盘符在 + LBA 0 可读 → 设备在线**：判定为严重物理坏区，**不熔断**，
+  主循环立刻以 `--forced-escape-step`（默认 4M，可设 8M）强制逃逸，并把区间交给 Pass 2。
+  这一段修正了 V1.0.1 实测的 `逃逸 0 B` / `补扫 0 B`：旧代码只看
+  `IOCTL_STORAGE_CHECK_VERIFY`，它返回 `ACCESS_DENIED(5)` 就直接判掉盘，
+  根本不尝试 LBA 0，于是散点坏区永远走不到逃逸；
+- **盘符消失，或 CHECK_VERIFY 与 LBA 0 全部失败 → 设备离线**：才保存断点、
+  进入 `device_lost` 并熔断；
+- 无法做真实健康检查的读取器（镜像 / 测试桩，`method="none"`）保留 V1.0 的兜底：
+  普通模式回读最近成功位置 4K，读不出才判掉盘；温柔模式跳过额外回读；
+- 健康检查有 5 秒时间节流（`health_min_interval_s`）：Pass 2 是 4K 步长，
+  否则 235MB 坏区会产生数万次 `CHECK_VERIFY`；
 - 掉盘时保存 `(区域序号, 偏移, 统计, Pass)`，状态置 `device_lost`，镜像强制 `fsync`；
 - 掉盘后（默认）先尝试 **一次** USB 软复位（见 3.5），失败即熔断、转人工拔插；
 - 终端提示“设备已断开，请重新插拔…”，并明确提示去【磁盘管理】手动分配盘符；
@@ -136,6 +164,9 @@ Windows 对卷/磁盘句柄的读取有扇区对齐要求，未对齐会返回 `
 3. 试探成功即认为逃离坏区，把 `[逃逸起点, 落点)` 作为一条显式标注“逃逸模式跳过”的坏块记录，
    随后恢复正常块步进；
 4. 进度中的“已处理”包含逃逸跳过字节，均速 = 已处理 / IO 耗时，ETA 按该均速估算。
+
+V1.1.0 新增：健康检查确认设备在线时，**不等待 `--escape-after`**，直接按
+`--forced-escape-step`（默认 4M）起跳；否则按 `--escape-step` 从 1M 起跳。
 
 > 逃逸会把坏区边界外最多一个跳跃步长的健康区域保守标记为坏块（报告 error 字段会注明）。
 > 这是为了在严重坏块设备上把“几十分钟的逐块重试”换成“秒级跳跃”；需要逐块精确边界时，
@@ -298,6 +329,199 @@ RESUME reset_method=manual              ×130     # 真正有效的只有物理�
 **安全边界**：脚本只清理挂载点与自动挂载缓存，不格式化、不写源设备数据；
 需要管理员权限；如果清理后设备仍时有时无，说明问题在硬件/供电/线缆，脚本无法修复。
 
+**V1.1.0 自动清理**：`reset.auto_clean_stale_mounts()` 只在**安全模式**
+（`winio.is_safe_mode()` → `GetSystemMetrics(SM_CLEANBOOT=67)` 非 0）下执行一次
+`mountvol /R`，在软复位最终失败、转人工拔插之前调用；正常模式不自动执行，
+可用 `--mountvol-scrub` 显式触发（每次运行最多一次，仍要求管理员）。
+
+> `mountvol /R` 只删除“卷已不在系统中”的失效挂载点，不会删现存卷的盘符；
+> 与 `mountvol <盘符>: /D` 的语义完全不同。
+
+### 3.12 4K 定点回扫（surgical，V1.1.0）
+
+背景：外部脚本用 4K 步长从 235MB 坏块里找回 24MB，但用的是原生 `os.read`，
+遇到 Windows `Errno 22`（偏移/缓冲区未对齐）会卡死。工具内部把这件事做成
+`resilientdisk surgical <scan_id>`：
+
+1. 从 `bad_blocks(state='bad')` 合并相邻区间（按步长向外对齐），写入
+   `surgical_queue`（`scan_id + image + start/end/cursor/status/recovered_bytes/bad_bytes`）；
+2. 逐个 4K 调用 `Win32Reader.read_at()`（自动扇区对齐、4K 对齐缓冲、重叠 IO + 超时），
+   默认 3s 超时、0 重试、不冷却（`--cooldown` 可开）；
+3. 读取成功 → `image.write(offset, data)` 写回 `.img`，累计连续可读段并调用
+   `store.resolved_bad_range()` 裁剪 `bad_blocks`；失败 → 保留坏块、计入
+   `surgical_bad_bytes`；
+4. 失败累计到阈值时做健康检查：设备在线就继续；离线抛 `DeviceLost`，
+   由 CLI 走软复位 / 人工拔插，游标与任务状态已落库；
+5. `metrics`：`surgical_recovered_bytes`（定点找回）、`surgical_bad_bytes`、
+   `surgical_scanned_bytes`、`surgical_jobs/done_jobs`、`surgical_complete`；
+   `report`/`viz`/`info`/`[END]` 均展示“定点找回”，与 Pass 2 的 `rescued_bytes` 分开。
+
+断点续传：重新执行同一命令即可；队列按 `(scan_id, image)` 复用。如果换了镜像路径
+（`--image`），说明进度语义变化，`ensure_surgical_queue()` 会清空旧队列并基于当前
+仍为 bad 的区间重建（已找回的区间早已从坏块表剔除）。
+
+**V1.1.1 修补**：
+
+- 进度百分比与 `累计` 改为累计口径（`surgical_scanned_bytes` 跨会话累计），
+  `本次` 为当前会话新扫字节；均速/ETA 仍按本次会话（会话字节 / 扣除冷却后的
+  IO 耗时），终端进度行标注“本次均速/本次剩余/均速 ETA 按本次会话”，
+  `[SURGICAL]` / `[SURGICAL_CHECKPOINT]` / `[END]` 日志带
+  `rate_basis=session`、`eta_basis=session`；
+- `_proactive_pause()`：每成功读取 `pause_every` 个块后 `time.sleep(pause_seconds)`，
+  暂停时长累加进 `_cooldown_total_s`；`surgical_elapsed_s` 是含冷却的墙钟，
+  `surgical_io_elapsed_s` 扣除了 `--cooldown` 失败冷却与主动暂停，
+  `surgical_cooldown_s` 记录两者之和；
+- 过滤：`filter_bad_ranges()` 先把 `bad_blocks` 与偏移窗口、文件 Runlist 取交集，
+  再按 `--step` 向外对齐合并；`load_file_runs()` 从 `files.runs`（`[lcn, count]`）
+  按 `cluster_size` 换算字节区间。`surgical_queue` 新增 `filter_key` 列，
+  `ensure_surgical_queue()` 在镜像路径或过滤条件变化时重建队列，只插入命中区间；
+  过滤命令完成后再执行不带过滤的命令（`filter_key=""`）会按剩余坏块重建并继续；
+- 日志：`SURGICAL_CHECKPOINT`（掉盘/中断/max-bytes 保存断点）与 `END` 都带
+  `surgical_cumulative_done`、`surgical_cumulative_recovered`、
+  `surgical_cumulative_bad` 三个累计字段；这些字段也持久化进 `stats_json`。
+
+**只读约束不变**：源设备仍然只有 `GENERIC_READ`，唯一的写是目标 `.img`。
+
+### 3.13 盘符漂移自动纠正（remap，V1.1.0）
+
+`resilientdisk/remap.py` 按设备身份在当前系统重新定位卷：
+
+1. `device_bindings.disk_instance`（含 USB 序列号段的 InstanceID）；
+2. `device_bindings.usb_instance`（UASP 的 `SCSI\Disk` 场景）；
+3. `device_bindings.volume_serial`（V1.1.0 起捕获的卷序列号）；
+4. `卷标 + 文件系统 + 容量` 的唯一匹配（最后兜底）。
+
+只接受唯一命中；多候选/零命中时拒绝纠正（绝不按字母猜测，避免扫错设备）。
+命中后 `scans.target` 与 `config_json.raw_target` 一起更新，并记 `[REMAP]` 日志。
+接入点：`resume` 首次打开失败、`_wait_for_device()` 人工拔插后重开失败、
+`_try_auto_reset()` 软复位失败/重开失败。
+
+### 3.14 Pass 2 与 surgical 的区别（V1.1.1 口径说明）
+
+两者都会把可读片段写回 `.img`、从 `bad_blocks` 中裁剪已确认可读的区间、并按 4K
+粒度读取，但它们的触发方式和记账字段完全不同：
+
+| | Pass 2（第二轮自动补扫） | surgical（4K 定点回扫） |
+|---|---|---|
+| 触发 | 第一轮扫描区域跑完后，引擎**自动**进入第二轮 | 用户显式执行 `resilientdisk surgical <scan_id>` |
+| 对象 | 第一轮逃逸跳过的区间（`rescan_queue`，逃逸区间的保守估计） | 数据库里仍标记为 bad 的 `bad_blocks`（可再按偏移/文件过滤） |
+| 进度/续传 | `rescan_queue` 的 cursor；`resume` 自动续跑 | `surgical_queue` 的 cursor；重跑同一条 `surgical` 命令续跑 |
+| 统计字段 | `rescued_bytes`（补扫找回） | `surgical_recovered_bytes`（定点找回） |
+| 中间计数 | `rescanned_bytes` / `rescan_bad_bytes` | `surgical_scanned_bytes` / `surgical_bad_bytes` |
+
+**独立记账**：Pass 2 的 `rescued_bytes` 与 surgical 的
+`surgical_recovered_bytes` 互不包含、互不覆盖；报告中的“深度找回合计”=
+`rescued_bytes + surgical_recovered_bytes`。V1.1.0 实测中二者曾同时出现
+`补扫找回 0 B` 与 `定点找回 39.5 MB`，是因为这次抢救的找回全部来自显式 surgical
+命令，并非统计丢失或重复计算。
+
+**为何区域数会上升**：`bad_blocks` 的行/聚类反映的是“当前粒度”的坏块。512K
+扫描时一个 512K 坏区可能已经覆盖了坏点及其周围的保守逃逸范围；surgical 4K
+回扫把其中可读的 4K 片段裁剪掉，剩下的真坏块被切碎成多个互不相邻的 4K 小洞，
+聚类后的“坏块/慢块区域”数因此可能从 523 上升到 556。这是更精确的 4K 粒度
+定位结果，属正常现象，不代表坏区扩大。
+
+### 3.15 NAND Page ECC、512K 连坐与 inline surgical（V1.2.0）
+
+#### 为什么 512K 大块读取会“连坐误判”
+
+NAND 闪存的 ECC 纠错单位是 **Page**（常见 4K / 8K），而不是文件系统的簇或工具
+的读取块。一次 512K 读取会被主控拆成 128 个 4K Page 的物理访问；只要其中
+**1 个 Page** 的位错误超出 ECC 纠错能力，整个 512K 读请求就会返回失败。
+于是 **1 个坏 Page 连坐同块里另外 127 个好 Page**，512K 粒度下报告的“坏块”是
+严重高估的保守上界。4K 读取把粒度降到 Page 量级，才是 NAND 的物理底线。
+
+#### scan #2 实测：512K 判 235.4 MB → 4K 只剩 768 KB
+
+真实濒死录音笔（FAT32，14.9 GB）上：
+
+| 指标 | 512K 扫描 | 4K 精读（surgical 100%） |
+|---|---|---|
+| 不可读 | 235.4 MB | **768 KB** |
+| 累计找回 | - | **234.9 MB**（找回率约 99.7%） |
+| 受影响文件 | 26 / 62 | **9 / 62** |
+
+结论：512K 适合健康区快速扫，坏区必须降级到 4K 精读。V1.2.0 的
+`--inline-surgical` 把“事后手动运行 `surgical`”提前为扫描内按块自适应降级，
+让新用户一次 `scan` 就得到 4K 精度坏块表。
+
+#### inline surgical 的状态机与设计取舍
+
+`ScanEngine` 主循环在某块 `block_size` 读取失败时：
+
+1. 仅当 `config.inline_surgical=True`、失败**不是超时**（`timed_out=False`）且带有
+   Win32 错误码（介质/设备级失败，非 `winerror=None`），并且块长大于
+   `inline_surgical_step` 时，才视为候选；
+2. 对候选失败立即强制一次三态健康检查：`verified && online`（盘符在 + LBA 0 可读）
+   才返回 `"escape"` 并进入 inline；**离线仍抛 `DeviceLost` 熔断**，绝不进入；
+   未验证（镜像/测试桩）或确认离线都按原有路径处理；
+3. 对当前失败块 `[block_start, block_end)` 按 `--inline-surgical-step`（默认 4K）
+   重读：成功 → 写镜像、计入 `inline_surgical_recovered_bytes` 与
+   `healthy/slow/scanned`，并写 `recovered_ranges(source='inline_surgical')`；
+   失败 → `_note_failure()` 判设备状态（离线抛 `DeviceLost`），在线则记
+   `inline_surgical_bad_bytes` 与该 4K 精确 `bad_blocks` 行、写镜像 0；
+4. 当前块处理完（或提前终止后把剩余部分标 bad）**立即退出降级**，`pos` 到达
+   `block_end`，下一块重新用 `block_size` 读取——降级状态绝不延续到后续块，
+   避免退化成全局 4K 扫描；
+5. **保护**：
+   - `--inline-surgical-max-bytes`（默认 1M）：单块最多降级扫描该预算；
+     预算不足一个 4K 子块时停止，剩余部分整段标 bad（未逐 4K 验证）交给后续
+     `surgical`；
+   - `--inline-surgical-fail-stop`（默认 16）：单个块内连续 16 个 4K 失败即提前
+     终止，剩余整段标 bad；
+   - `--inline-surgical-escape-after`（默认 8）：连续 8 个块都进入 inline 时，
+     按 `--forced-escape-step`（4M/8M）调用 `_escape()`，区间进入 Pass 2 队列并
+     记 `forced_escapes` / `inline_surgical_forced_escapes`；
+6. **冷却**：`--inline-surgical-pause-every`（默认 0 不启用）每成功读 N 个 4K 后
+   `time.sleep(pause_seconds)`（默认 0.5s）；暂停累加进 `_cooldown_total_s` 与
+   `inline_surgical_cooldown_s`，`io_elapsed_s` / 均速扣除冷却，口径与
+   `--cooldown`、`--surgical-pause-*` 一致；
+7. **块内断点续传**：每处理一个 4K 子块就更新 `pos` 并写
+   `inline_resume_active/block_start/block_end/region/block_scanned/block_ok/block_bad/fail_streak`；
+   掉盘/中断时外层 `except` 用当前 4K 子偏移作为 `resume_offset` 保存。
+   `resume` 发现 `inline_resume_active=true` 且 `pos` 在该块内时，直接以 4K
+   步长从当前子偏移继续该块（不会重读 512K 头），完成后清空状态并恢复 512K 步长；
+8. **默认关闭**：`--inline-surgical` 默认 False，V1.1.1 行为完全不变；推荐用于
+   濒死设备、512K 扫描已经出现大量坏块的场景。
+
+统计：`inline_surgical_events`（进入降级的块数）、
+`inline_surgical_recovered_bytes`、`inline_surgical_bad_bytes`（4K 降级期间确认
+坏的字节；提前终止后未验证的剩余部分不计入该字段，只计入 `bad_bytes`）、
+`inline_surgical_cooldown_s`、`inline_surgical_forced_escapes`。
+`[INLINE_SURGICAL]` 日志记录进入降级、完成/续跑、单块成功/失败字节数与
+提前终止原因（`max_bytes` / `fail_stop` / `completed`）。
+
+#### 为什么不做全局 4K
+
+健康区用 4K 全局扫描的调用次数是 512K 的 **128 倍**（14.9 GB 从约 3 万次变成
+约 390 万次读取），每次读取都有主控/驱动开销，整体速度会慢约两个数量级；
+对濒死设备还会增加掉盘机会。inline surgical 只在 512K 失败块上临时降级，
+健康区仍保持原块大小，因此在获得 4K 精度坏块表的同时避免全局性能坍塌。
+
+#### 三类找回统计口径
+
+| 字段 | 触发 | 说明 |
+|---|---|---|
+| `rescued_bytes` | Pass 2 自动补扫 | 第一轮逃逸区间入 `rescan_queue`，第一轮结束后 4K 自动补扫 |
+| `surgical_recovered_bytes` | 显式 `surgical` 命令 | 对 `bad_blocks` 做 4K 定点回扫，可过滤 |
+| `inline_surgical_recovered_bytes` | V1.2.0 scan 内 `--inline-surgical` | 512K 失败且在线时，仅当前块降级 4K |
+
+三者独立记账、互不包含；HTML/Markdown/JSON 的“深度找回合计” =
+三者之和。`resolved_bad_range()` 裁剪坏块时把真正被找回的交集写入
+`recovered_ranges`（source=`pass2` / `surgical` / `inline_surgical`），供
+`verify` 抽检“先判坏后找回”的 4K 区间。
+
+#### verify（镜像完整性自检）
+
+`resilientdisk verify <scan_id>` 只打开**镜像文件**，不导入/不调用物理设备读取器：
+计算整份镜像 SHA-256；按引导扇区与文件系统类型抽检 BPB / FAT 表 / MFT /
+MFTMirr / exFAT 根目录簇等元数据锚点；从 `recovered_ranges`（旧库回退用
+`rescan_queue` / `surgical_queue` 中 `recovered_bytes>0` 的区间，再减去当前仍
+bad 的区间）均匀选最多 `--sample-count`（默认 32）个 4K 区间，确认不是全零。
+输出 Markdown + JSON 到 `--output`（目录或 `.json`/`.md` 基名；默认复用报告目录），
+并把完整结果 JSON 写入 `scans.verify_json`。元数据抽检只把“不可读”判失败
+（未使用的 FAT/MFT 记录可合法全零，避免误报）；找回 4K 样本全零则判未通过。
+
 ---
 
 ## 四、运行日志
@@ -325,6 +549,10 @@ RESUME reset_method=manual              ×130     # 真正有效的只有物理�
 | `[RESET_CIRCUIT]` | V1.0.1：软复位熔断打开 / 跳过 |
 | `[RESUME]` | 从哪个 LBA / 偏移、第几轮恢复 |
 | `[END]` | 状态、退出码、耗时与各类字节计数（含 `auto_reset_*`） |
+| `[SURGICAL]` | 定点回扫开始/完成：待扫字节、步长、超时、过滤条件、暂停参数、累计计数；`rate_basis=session` |
+| `[SURGICAL_CHECKPOINT]` | V1.1.1：掉盘/中断/`--max-bytes` 保存断点时的游标与累计计数 |
+| `[INLINE_SURGICAL]` | V1.2.0：进入 4K 内联降级 / 续跑 / 完成，单块成功失败计数与提前终止原因 |
+| `[VERIFY]` | V1.2.0：镜像完整性自检结果（SHA-256、样本通过数、不打开设备） |
 
 > 排查软复位时，把整个 `logs\resilientdisk_*.log` 贴出来即可；
 > `[RESET_POLLING]` 能直接看出设备卡在哪个 WinError。
@@ -369,11 +597,13 @@ RESUME reset_method=manual              ×130     # 真正有效的只有物理�
 
 | 表 | 用途 |
 |---|---|
-| `scans` | 目标、文件系统、容量、状态、断点游标、统计、配置 |
+| `scans` | 目标、文件系统、容量、状态、断点游标、统计、配置、`verify_json`（V1.2.0） |
 | `bad_blocks` | 每个坏块/慢块的偏移、长度、耗时、尝试次数、错误信息 |
 | `files` | 文件映射缓存：路径、大小、Runlist、是否高风险、是否系统文件 |
 | `rescan_queue` | 第二轮补扫队列（起始/结束/游标/找回字节/确认坏块） |
-| `device_bindings` | 盘符 → 物理磁盘 / USB 父设备 / Hub 的 InstanceID 绑定 |
+| `surgical_queue` | 4K 定点回扫队列（`scan_id`、`image`、`filter_key`（V1.1.1）、起始/结束/游标/找回字节） |
+| `recovered_ranges` | V1.2.0：先判坏后找回的区间历史（`start/end/source`），供 verify 抽检 |
+| `device_bindings` | 盘符 → 物理磁盘 / USB 父设备 / Hub 的 InstanceID 绑定 + 卷序列号（V1.1.0） |
 | `meta` | 保留 |
 
 ---
@@ -388,7 +618,13 @@ RESUME reset_method=manual              ×130     # 真正有效的只有物理�
   点击文件行在详情栏查看路径、大小、坏块字节与区间数。
 - **文件影响表**：按坏块字节排序，可点击定位。
 - **坏块/慢块区域表**：聚类后的区域边界、大小、涉及文件。
-- 顶部卡片显示容量、文件系统、已读/健康/慢/坏、区域数与受影响文件数。
+- 顶部卡片显示容量、文件系统、已读/健康/慢/坏、“深度找回合计”（V1.2.0 起为
+  补扫 + 定点 + 内联三类之和，子项 `补扫 X / 定点 Y / 内联 Z`；`内联找回` 为 0
+  时隐藏该独立卡片）、区域数与受影响文件数；
+- 页面底部新增“统计口径”一节：说明 `rescued_bytes` /
+  `surgical_recovered_bytes` / `inline_surgical_recovered_bytes` 三类找回差异；
+- “坏块/慢块区域”表上方注明：4K 定点回扫后原 512K 坏区被切碎为更精确的 4K
+  粒度坏块，区域数会上升，属正常现象。
 
 数据边界在页面底部明确标注：扫描结果受读取参数影响；报告不包含推断数据。
 
@@ -405,6 +641,10 @@ resilientdisk/
     fat.py         FAT32 / exFAT 基础映射
     partition.py   MBR / GPT
   scan.py          扫描计划与扫描引擎（掉盘熔断、逃逸、Pass 2 补扫、续传、限速、重试）
+                   V1.2.0：按块 inline 4K 降级、保护与块内断点续传
+  surgical.py      4K 极限定点回扫（surgical 子命令的引擎与队列消费）
+  verify.py        镜像完整性自检（SHA-256 / 元数据 / 找回 4K 非零，只读镜像文件）
+  remap.py         盘符漂移自动纠正（InstanceID / 卷序列号 → 新盘符）
   reset.py         设备拓扑/InstanceID 捕获 + pnputil / Hub / SetupAPI 软复位 + 就绪轮询
   device_watch.py  WM_DEVICECHANGE + 轮询监听插入，绑定盘符→PNPDeviceID
   eventlog.py      结构化运行日志（异步队列、logs/、状态跃迁与坏块区间）
@@ -442,9 +682,10 @@ tools/
   circuit breaker after the first failure, and falls back to a manual replug prompt.
   `mountvol /D` is disabled by default: it removes the drive letter and turns a deadlock
   into `ERROR_FILE_NOT_FOUND(2)`, forcing a physical replug anyway.
-- Windows may reassign the drive letter after a reset. ResilientDisk deliberately does
-  **not** guess another drive (to avoid touching the wrong device); if no letter appears,
-  assign one in Disk Management and continue.
+- Windows may reassign the drive letter after a reset. Since V1.1.0 ResilientDisk tries
+  to remap it by the captured disk InstanceID / USB serial / volume serial, and only
+  accepts a **unique** match (no guessing by drive letter). If nothing matches, the
+  prompt falls back to Disk Management.
 - Some devices (especially failing flash controllers) only come back after a **physical**
   unplug/replug. In that case the tool saves the checkpoint, waits up to 10 minutes
   (`--manual-wait`), then exits cleanly with instructions to run `resume`.

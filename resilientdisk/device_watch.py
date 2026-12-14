@@ -348,6 +348,7 @@ def capture_binding(volume: dict, store) -> "object":
         label=volume.get("label") or "",
         filesystem=volume.get("filesystem") or "",
         total_bytes=int(volume.get("total_bytes") or 0),
+        volume_serial=int(volume.get("serial") or 0),
     )
     return store.get_device_binding(letter)
 

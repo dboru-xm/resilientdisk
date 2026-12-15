@@ -255,7 +255,15 @@ class Win32Reader(BlockReader):
                     f"读取失败 @ {offset}（扇区对齐后 {aligned_start}+{aligned_len}）: {exc}",
                     offset,
                     length,
-                    winerror=getattr(exc, "winerror", None),
+                    # Python 在 Windows 上用 OSError(code, message) 构造错误时，
+                    # code 落在 errno 而 winerror 仍是 None；真实 ReadFile 错误
+                    # 来自 winio.read_overlapped 的 OSError(1117/1110, ...)。
+                    # inline surgical / 三态健康判断都依赖 winerror，必须归一化。
+                    winerror=(
+                        getattr(exc, "winerror", None)
+                        or getattr(exc, "errno", None)
+                        or None
+                    ),
                 ) from exc
         if len(data) != aligned_len:
             raise ReadError(

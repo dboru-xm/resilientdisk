@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
 > 更新时间：2026-12-15
-> 版本：**V1.3.0**
+> 版本：**V1.3.1**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -13,7 +13,10 @@
 > V1.2.0 为抢救/镜像功能收官版：新增扫描内 `--inline-surgical` 4K 自动降级、`verify`
 > 镜像完整性自检、报告三类找回统计口径（历史记录见下方）。V1.3.0 在不破坏现有 CLI、
 > 参数与 DB schema 的前提下，新增 `check` 只读体检、5 档模式预设（CLI/GUI 共用）、
-> `resume` 无参/`--latest`、默认 Tkinter GUI 向导；**289 项测试通过**，仅新增 `v1.3.0` tag。
+> `resume` 无参/`--latest`、默认 Tkinter GUI 向导。**V1.3.1** 为抢救预设加入
+> `--inline-surgical` 4K 现场降级与 `--final-surgical` 结束后残余 4K 确认，并修复真实设备
+> `OSError.errno` → `ReadError.winerror` 归一化；**296 项测试通过**，已重新打包
+> `resilientdisk-V1.3.1-win64.zip`；只新增 `v1.3.1` tag，`v1.3.0` / `v1.2.0` / `v1.0.1` 未动。
 
 ## 一、状态总览
 
@@ -49,9 +52,144 @@
 | **V1.3.0**：`resume` 无参列出未完成并交互选择、`resume --latest`、旧 DB/旧 `<id>` 兼容 | ✅ 完成 |
 | **V1.3.0**：Tkinter GUI 默认入口 / 文本向导保留 `wizard` / 无 tkinter 回退 / 打包含 tkinter | ✅ 完成 |
 | **V1.3.0**：README / DEVLOG 3.16 / RELEASE_NOTES_V1.3.0 / 版本 1.3.0 / PROGRESS | ✅ 完成 |
-| 自动化测试 | ✅ **289 项通过**（269 + 新增 20） |
+| **V1.3.1**：抢救预设启用 `--inline-surgical` + `--final-surgical` 两段式 4K 回收 | ✅ 完成（已打包 `v1.3.1`） |
+| 自动化测试 | ✅ **296 项通过**（269 + V1.3.0 新增 20 + 补丁新增 6 + 真实 OSError 形态 1） |
 | Gitee 推送 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零补、V1.3.1：抢救预设两段式 4K 回收（2026-12-15）
+
+### 1. 背景：真实 H: 盘 4K 回扫证据
+
+- 旧温柔抢救 scan #7（V1.3.0 冻结版，31,004,295,168 B NTFS）结束后残余坏块
+  19,939,328 B；随后手动 `surgical 7 --step 4K --surgical-pause-every 64
+  --surgical-pause-seconds 1.0` 在 4.81s 内找回 **331,776 B（324 KiB，81 个 4K 块）**，
+  残余 19,607,552 B。
+- 两段找回均在**第一轮 512K 直接失败块**内（不是 Pass 2 逃逸区间）：
+  `4,093,902,848–4,094,066,688` 163,840 B；`19,704,639,488–19,704,807,424` 167,936 B。
+  证明温柔抢救只把 inline 默认关闭 + Pass2 只扫逃逸区间，会漏掉可读 4K 页。
+
+### 2. 修改
+
+- `resilientdisk/presets.py`：
+  - `GENTLE_RESCUE.extra_scan_args` 增加 `--inline-surgical`（inline 每成功 64 个 4K 暂停 0.5s）
+    和 `--final-surgical`（每成功 64 块暂停 1.0s）；
+  - `VERY_SLOW_RESCUE.extra_scan_args` 增加 `--final-surgical`（自身已 4K，不启用 inline）；
+  - 旧 `scan --gentle --make-image`（不带新显式参数）默认不变，体检/保守扫描预设不变。
+- `resilientdisk/cli.py`：
+  - `scan` 新增 `--final-surgical`、`--final-surgical-pause-every`（默认 64）、
+    `--final-surgical-pause-seconds`（默认 1.0）；必须同时有 `--make-image`/`--create-image`；
+  - `cmd_scan` 首轮 + Pass2 完成（status=done）且开启时，调用 `_run_final_surgical`；
+    `cmd_resume` 对 config 中 `final_surgical=true` 的扫描完成后也会继续最终阶段；
+  - `_run_final_surgical` 复用现有 `SurgicalRunner`/`surgical_queue` 扫残余 `bad_blocks`，
+    写回同一镜像并沿用 `surgical_*`/`recovered_ranges(source='surgical')`；结束时刷新
+    `verified_bad_bytes`、`finished_at` 和 `final_surgical_complete`；
+  - 自动阶段前 scan 置 running、清 finished_at；DeviceLost/ScanStopped 时置
+    device_lost/paused 并保留可续跑的 pending surgical_queue；新增 `[FINAL_SURGICAL]` 日志；
+  - 无 DB 表/列新增，无旧 CLI 参数/默认行为破坏。
+- `README.md` 模式预设表/说明、`docs/DEVLOG.md` **3.17**、`AGENTS.md` 同步。
+- 测试新增 `tests/test_rescue_final4k.py`（6 项）：预设/GUI 参数与旧 CLI 默认；
+  `--final-surgical` 必须配镜像；合成介质 inline 找回前 2 个 4K 后 fail-stop、final 找回
+  剩余 127 个 4K 的端到端（镜像/报告/三类找回口径）；无残余时跳过；final 阶段设备离线时
+  保存 partial surgical_queue 和 device_lost 状态；
+- 初版实盘预跑发现：`Win32Reader.read_at` 捕获真实 `OSError(1117, ...)` 时只取
+  `exc.winerror`（实际为 `None`），`ReadError.winerror=None` 使 inline 资格判断
+  `winerror is not None` 失败、inline_events 始终为 0；已修复为
+  `winerror or errno` 归一化，并补真实 OSError 形态测试；全量回归 **296 项通过**。
+
+### 3. 源码真实 H: 盘验证（测试目录）
+
+> 结论：**inline 4K 已在真实设备上生效并找回数据；Pass 2 与自动 final 4K 阶段尚未在真机上跑到，
+> 不能算完整实盘通过。** 设备在约 8.04 GB 处掉线并进入 `pnputil`“设备等待系统重启”状态，
+> 待用户手动拔插/重启后继续实盘。原 `D:\ResilientDisk Releases\resilientdisk-V1.3.0-win64`
+> 下的旧扫描证据未动；本次数据均在 `测试目录`。
+
+- 运行方式：管理员 PowerShell 下用 Python 3.12 直接加载仓库源码
+  （`tests\.tmp\run_real_rescue_final4k.py`）；DB、日志、镜像、报告全部隔离在
+  `D:\ResilientDisk Releases\resilientdisk-V1.3.0-win64\测试目录`（未动 `%LOCALAPPDATA%` DB）。
+- 源码命令（与 V1.3.1 温柔抢救预设等价，另有 `--yes --no-open` 等测试运行参数）：
+  `scan --volume H --gentle --make-image <测试目录>\ResilientDisk_Images\rescue_source_test.img
+  --inline-surgical --inline-surgical-pause-every 64 --inline-surgical-pause-seconds 0.5
+  --final-surgical --final-surgical-pause-every 64 --final-surgical-pause-seconds 1.0
+  --yes --no-open --output-dir <测试目录>\ResilientDisk_Reports\scan_real`；
+  环境变量 `RESILIENTDISK_DATA=<测试目录>\data`（DB：`<测试目录>\data\resilientdisk.db`）。
+- 日志：`测试目录\logs\resilientdisk_20261215_200658.log`（主 run，20:06:58 启动）及
+  `resilientdisk_20261215_201122.log` … `resilientdisk_20261215_201304.log`（多次 resume）；
+  partial 报告在 `测试目录\ResilientDisk_Reports\scan_real\`（`scan-1-report.json/md`、
+  `report.html`、CSV）；镜像 `测试目录\ResilientDisk_Images\rescue_source_test.img`
+  （31,004,295,168 B）。
+- 真实生效证据：reader 修复后日志出现 `[BAD_REGION] ... winerror=1117 winerror_name=ERROR_IO_DEVICE
+  ... 健康=正常（lba0）；设备在线` 与 `[INLINE_SURGICAL] 512K 读取失败且设备在线：进入 4K 内联降级`；
+  DB `inline_surgical_events=3`，`recovered_ranges` 中 `source='inline_surgical'` 共 369 段。
+  三次内联事件：
+
+  | # | 512K 失败块范围 | inline 找回 | inline 确认坏 | 备注 |
+  |---|---|---:|---:|---|
+  | 1 | `4,093,902,848–4,094,427,136` | 507,904 B | 16,384 B | 旧冻结版同块手动 surgical 找回 163,840 B |
+  | 2 | `8,608,022,528–8,608,546,816` | 512,000 B | 12,288 B | 中途有多次 4K 失败与续跑 |
+  | 3 | `8,609,071,104–8,609,595,392` | 491,520 B | 32,768 B | 跨 20:12–20:13 的多次 resume 累计完成 |
+  | 合计 | | **1,511,424 B（1.44 MB，369 个 4K 块）** | **61,440 B（60 KB，15 个 4K 块）** | |
+
+  第 1 块当场找回 507,904 B / 524,288 B（仅剩 16,384 B 坏），旧冻结版同偏移只能靠事后 surgical
+  找回 163,840 B；证明 inline 在真实设备上确实按 4K 粒度生效。
+- 最终 DB 状态（`测试目录\data\resilientdisk.db` 快照，`updated_at=2026-12-15T20:13:07+08:00`）：
+  `status=device_lost`、`resume_pass=1`、`resume_region=13`、`resume_offset=8,628,994,048`（8.04 GB）、
+  `scanned_bytes=healthy_bytes=8,628,932,608`、`bad_bytes=61,440`、`rescued_bytes=0`、
+  `rescan_queue` 为空（Pass 2 尚未开始）、`surgical_*` 字段不存在、`surgical_queue` 为空、
+  `final_surgical_complete` 不存在（自动 final 4K 阶段尚未执行）、
+  `auto_reset_attempts=17`（多次 resume 累计）、`auto_reset_success=true`（历史某次成功）、
+  `auto_reset_circuit_broken=1`。最后 20:13:04 的 resume 在 20:13:07 于 8,628,994,048 读取 4K
+  得到 Error 1117；健康检查判定离线（CHECK_VERIFY WinError 5 + LBA 0 失败），
+  `pnputil /restart-device` 返回 **50**（设备等待系统重启）；该次日志没有 `[END]` 行，
+  `run_status_loop.txt` 的 attempt=4 也没有退出记录（进程随后被中止）。
+- 之后多次 `resume 1 --manual-wait 5 --reset-fail-limit 0 --no-open` 都在同一 offset 附近失败退出 3；
+  曾尝试用项目自己的 USB Hub 端口复位作为最后回退，被用户中止，未取得结果。当前无测试子进程在运行。
+- 下一步（用户手工）：手动拔插 H: 或重启 Windows 清除 pnputil 待重启状态 → 在测试目录用同一
+  DB/镜像继续 `resume 1` 或 `surgical 1` 实盘。不要在设备未恢复时反复读坏盘。
+
+### 4. 收尾：版本、测试、文档、构建与提交（V1.3.1）
+
+- 版本号：`resilientdisk.__version__ = "1.3.1"`、`pyproject.toml` `version = "1.3.1"`、
+  `version_info.txt` `(1, 3, 1, 0)` / `1.3.1.0`；`tests/test_v110_features.py` 的版本断言同步
+  为 1.3.1（测试名 `test_version_is_1_3_1`）；
+- 全量回归（reader 修复 + 版本 bump 后）：
+  `python -m unittest discover -s tests -t tests -v` → **Ran 296 tests — OK**
+  （`tests\.tmp\full_final.log`；版本 bump 后再次全量 → `tests\.tmp\full_v131.log`，296 OK）；
+- 文档同步：`README.md` 顶部版本/预设/风险/变更、`docs/DEVLOG.md` 3.17 与版本历史、
+  `AGENTS.md`、`PROGRESS.md`（本节真实结果）、新增 `docs/RELEASE_NOTES_V1.3.1.md`、
+  本 `docs/HANDOFF_NEXT_SESSION.md` 更新为完成状态 + 用户手工续测步骤；
+- 构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`，含 tkinter/Tcl/Tk；
+  日志 `tests\.tmp\build_v131_final.log`）；
+
+| 项目 | 结果 |
+|---|---|
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,305,073 字节**，`FileVersion/ProductVersion=1.3.1.0` |
+| exe SHA256 | `0921D2681EA35C6C7D810A331E9480F95E4BF4A88CDDB030AFA1EA4363FD5BC0` |
+| onedir 目录 | `dist\resilientdisk\`，**27,799,201 字节**，**953 个文件**（含 Tk/Tcl 与 `fix_drive_letter.bat`，无 logs/db） |
+| 发布包 | `dist\resilientdisk-V1.3.1-win64.zip`，**11,974,406 字节**，**953 个文件 + 1 个目录条目（954 条目）** |
+| 发布包 SHA256 | `E42C1966A658A463AD2389B59C60A5EE8BF9EA2684F5D0E6742B44A64680BC8F` |
+
+- 冻结版冒烟（数据/日志重定向到 `tests\.tmp\v131_frozen_final`，`tests\.tmp\v131_extract` 为
+  zip 解压目录）：`--version` → `ResilientDisk 1.3.1`（退出码 0）；`scan --help` 含
+  `--final-surgical` / `--final-surgical-pause-every` / `--final-surgical-pause-seconds` 与
+  inline 暂停参数；`check/resume/surgical --help` 退出码 0；`resume --help` 含 `--latest`；
+  冻结版 `scan --image 2MiB合成镜像 --no-fs --block-size 64K --retries 0 --cooldown 0
+  --make-image ... --final-surgical --final-surgical-pause-every 0 --yes --no-open` 退出码 0，
+  `status=done`、`config_json.final_surgical=true`、`bad_bytes=0`，无残余坏块时 final 阶段跳过
+  （无 `surgical_*` / `final_surgical_complete`），镜像 2,097,152 B 且 SHA-256 与源一致，
+  输出 6 份报告；冻结版 `--final-surgical` 不配 `--make-image` → 退出码 2 且不建 DB；
+  解压包 953 文件、含 `fix_drive_letter.bat`、无 logs/db、包内 README 与仓库 README SHA-256 一致；
+  `_internal` 含 `_tkinter.pyd` / `tcl86t.dll` / `tk86t.dll`；
+- 提交与 tag：本会话在仓库本地提交 V1.3.1 并创建 annotated tag `v1.3.1`，原 `v1.3.0` tag 未动；
+  未推送（Gitee / GitHub Release 由用户执行）。推送命令：
+
+```powershell
+cd "D:\DeepSeek Harness工作区\ResilientDisk"
+git push origin master
+git push origin v1.3.1
+```
+
+---
 
 ## 零、V1.3.0 更新（2026-12-15）
 

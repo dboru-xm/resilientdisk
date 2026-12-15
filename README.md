@@ -1,7 +1,8 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.3.0**（只读体检 `check` / 5 档模式预设 / `resume` 无参与 `--latest` / Tkinter GUI 向导）
+当前版本：**V1.3.1**（在 V1.3.0 的只读体检 / 5 档模式预设 / `resume --latest` / Tkinter GUI 向导之上，
+加入温柔/极慢抢救预设的两段式 4K 回收）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -39,6 +40,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [常见问题](#常见问题)
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
+- [V1.3.1 变更](#v131-变更)
 - [V1.3.0 变更](#v130-变更)
 - [V1.2.0 变更](#v120-变更)
 - [V1.0.1 变更](#v101-变更)
@@ -116,7 +118,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.3.0-win64.zip`，解压到**非源盘**目录
+1. 从 Releases 下载 `resilientdisk-V1.3.1-win64.zip`，解压到**非源盘**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
 3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
@@ -209,8 +211,8 @@ python -m resilientdisk cluster 1 --gap 1M
 | 快速体检 | `check --quick` | 1M | 10s | 500ms | 0 | 否 |
 | 标准体检 | `check` | 512K | 10s | 1000ms | 0 | 否 |
 | 保守扫描 | `scan --conservative` | 64K | 10s | 1500ms | 1s | 可选（默认否） |
-| 温柔抢救 | `scan --gentle --make-image` | 512K | 3s | 1500ms | 1.5s | 是 |
-| 极慢抢救（4K 起步） | `scan --gentle --block-size 4K --make-image` | 4K | 3s | 1500ms | 1.5s | 是 |
+| 温柔抢救 | `scan --gentle --inline-surgical --final-surgical --make-image` | 512K | 3s | 1500ms | 1.5s | 是 |
+| 极慢抢救（4K 起步） | `scan --gentle --block-size 4K --final-surgical --make-image` | 4K | 3s | 1500ms | 1.5s | 是 |
 
 ```powershell
 python -m resilientdisk check E:                         # 标准体检
@@ -226,6 +228,27 @@ python -m resilientdisk scan --volume E --gentle --block-size 4K --make-image D:
   `scan --no-image` 与 `--make-image` 同时给出时以 `--no-image` 为准（不创建镜像）。
 - 显式给出的 `--block-size / --timeout / --slow-ms / --cooldown / --retries` 覆盖预设默认值。
   模式预设只定义 V1.3.0 体检/日常扫描入口，不改变未指定预设时的旧 `scan` 默认行为。
+
+**V1.3.1：抢救预设的两段式 4K 回收**：实际 4K 回扫证明“温柔抢救”跑完 Pass 2 后，
+第一轮 512K 失败块内仍可能藏着可读的 4K 页。因此 GUI 的两个抢救预设现在会自动：
+
+1. 用 `--inline-surgical` 在 512K 失败且设备在线时当场降级 4K（每成功 64 块暂停 0.5s）；
+2. 扫描/Pass 2 结束后用 `--final-surgical` 对残余 `bad_blocks` 自动再跑一次 4K 确认
+   （每成功 64 块暂停 1.0s），找回字节记入 `surgical_*`，与 Pass 2、inline 独立记账。
+
+这两个行为只绑定到**新抢救预设/显式开关**；旧的
+`scan --gentle --make-image PATH` 默认仍是内联不到 4K、结束后不自动追加 surgical。
+`--final-surgical` 必须与 `--make-image` 同用；中途掉盘/中断后可直接重跑 `resume <id>`
+（完成扫描后继续残余 4K 队列）或 `surgical <id>`（直接续跑 4K 队列），无 DB schema 变更。
+
+> **极端濒死设备注意**：inline 4K 在 4K 读取失败时会复用原有的健康检查链路
+> （硬错误立即检查；确认设备在线才记为坏块），因此会比旧的单纯 512K 扫描多出健康检查/掉盘判定，
+> 可能更频繁触发重连或软复位尝试；在 H: 实盘中设备最终进入 `pnputil` 返回 50
+> “设备等待系统重启”的状态，需要手动拔插或重启 Windows 才能清除。若设备已极不稳定、
+> 或不想承担额外复位尝试，请用旧命令 `scan --gentle --make-image PATH`
+> （不带 `--inline-surgical --final-surgical`），或等设备恢复后手动 `surgical <id>`。
+> `--final-surgical` 只在首轮扫描与 Pass 2 都完成后才会启动，中途掉盘时不会执行到；
+> 此时先 `resume <id>`（或设备恢复后 `surgical <id>` 续跑 4K 队列）。
 
 ---
 
@@ -652,6 +675,29 @@ mountvol /R
 
 ---
 
+## V1.3.1 变更
+
+- **抢救预设两段式 4K 回收**：GUI 的“温柔抢救”预设自动启用 `--inline-surgical`
+  （512K 失败且设备在线时当场降级 4K，每成功 64 块暂停 0.5s）与 `--final-surgical`
+  （首轮 + Pass 2 完成后对残余坏块自动再跑 4K 确认，每成功 64 块暂停 1.0s）；
+  GUI 的“极慢抢救（4K 起步）”预设自动启用 `--final-surgical`（自身已是 4K，不启用 inline）。
+  找回字节继续记入 `surgical_*`，与 Pass 2、inline 独立记账；
+- **新增显式开关**：`scan --final-surgical`、`--final-surgical-pause-every`（默认 64）、
+  `--final-surgical-pause-seconds`（默认 1.0）；`--final-surgical` 必须与 `--make-image` 同用。
+  旧的 `scan --gentle --make-image PATH` 默认行为不变（不 inline、不自动追加 final surgical），
+  体检/保守扫描预设不变；无 DB schema 变更；
+- **修复真实设备 inline 永不生效的 Win32 错误码问题**：`Win32Reader.read_at` 捕获的
+  `OSError(1117, ...)` 错误码在 `.errno` 而 `.winerror` 为 `None`，现归一化传入
+  `ReadError.winerror`，inline 的资格判断与日志 `winerror=1117` 在真实设备上恢复；
+- **真实 H: 盘源码实盘（部分验证）**：修复后 inline 已真实生效：3 次 inline 事件、找回
+  **1,511,424 B（1.44 MB，369 个 4K 块）**，扫描到 8.04 GB 后设备再次掉线（CHECK_VERIFY
+  WinError 5 + LBA 0 失败，pnputil 返回 50 待系统重启）；Pass 2 与自动 final 4K 阶段
+  **尚未在真机上跑到**，不能视为完整实盘通过。测试目录断点 `scan_id=1` 保留，待用户
+  手动拔插/重启后继续实盘；
+- **风险提示**：见上方“模式预设”一节的“极端濒死设备注意”；旧命令仍可避开新增的 inline 与 final 阶段；
+- 全量 **296 项测试通过**；版本号 1.3.1（`FileVersion 1.3.1.0`），新增 tag `v1.3.1`，
+  原 `v1.3.0` 保持不动。
+
 ## V1.3.0 变更
 
 - **体检 vs 抢救双模式**：新增只读体检 `check <盘符>`，单遍扫描、不跑 Pass 2 / inline surgical /
@@ -754,7 +800,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（289 项）
+# 全量测试（296 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -762,8 +808,8 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.3.0-win64.zip
-Get-FileHash dist\resilientdisk-V1.3.0-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.3.1-win64.zip
+Get-FileHash dist\resilientdisk-V1.3.1-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在

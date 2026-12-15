@@ -116,6 +116,16 @@ GENTLE_RESCUE = ModePreset(
     gentle=True,
     image_default=True,
     image_locked=True,
+    # 新抢救预设：先当场 4K 内联降级，扫描/Pass 2 后再做一次残余 4K 确认。
+    # 旧 `scan --gentle --make-image` 不带这些显式参数，默认行为保持不变。
+    extra_scan_args=(
+        "--inline-surgical",
+        "--inline-surgical-pause-every", "64",
+        "--inline-surgical-pause-seconds", "0.5",
+        "--final-surgical",
+        "--final-surgical-pause-every", "64",
+        "--final-surgical-pause-seconds", "1.0",
+    ),
 )
 
 VERY_SLOW_RESCUE = ModePreset(
@@ -129,7 +139,12 @@ VERY_SLOW_RESCUE = ModePreset(
     gentle=True,
     image_default=True,
     image_locked=True,
-    extra_scan_args=("--block-size", "4K"),
+    extra_scan_args=(
+        "--block-size", "4K",
+        "--final-surgical",
+        "--final-surgical-pause-every", "64",
+        "--final-surgical-pause-seconds", "1.0",
+    ),
 )
 
 MODE_PRESETS: tuple[ModePreset, ...] = (

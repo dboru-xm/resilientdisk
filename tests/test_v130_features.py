@@ -67,14 +67,17 @@ class TestModePresets(unittest.TestCase):
             self.assertEqual(preset.slow_ms, slow, preset.key)
             self.assertEqual(preset.cooldown_s, cooldown, preset.key)
             self.assertEqual(preset.image_default, image, preset.key)
-        self.assertEqual(
-            presets.GENTLE_RESCUE.to_cli_args("G:"),
-            ["scan", "--volume", "G:", "--gentle"],
-        )
-        self.assertEqual(
-            presets.VERY_SLOW_RESCUE.to_cli_args("G:", "x.img"),
-            ["scan", "--volume", "G:", "--gentle", "--block-size", "4K", "--make-image", "x.img"],
-        )
+        gentle_args = presets.GENTLE_RESCUE.to_cli_args("G:")
+        self.assertEqual(gentle_args[:3], ["scan", "--volume", "G:"])
+        self.assertIn("--gentle", gentle_args)
+        self.assertIn("--inline-surgical", gentle_args)
+        self.assertIn("--final-surgical", gentle_args)
+        very_slow_args = presets.VERY_SLOW_RESCUE.to_cli_args("G:", "x.img")
+        self.assertEqual(very_slow_args[:3], ["scan", "--volume", "G:"])
+        self.assertIn("--block-size", very_slow_args)
+        self.assertEqual(very_slow_args[very_slow_args.index("--block-size") + 1], "4K")
+        self.assertIn("--final-surgical", very_slow_args)
+        self.assertEqual(very_slow_args[-2:], ["--make-image", "x.img"])
 
     def test_scan_conservative_config(self):
         parser = cli.build_parser()
@@ -485,17 +488,22 @@ class TestGuiLogic(unittest.TestCase):
         )
         # 温柔抢救 / 极慢抢救：强制建镜像；极慢抢救带 4K 块。
         gentle = gui.job_argv_for(presets.GENTLE_RESCUE, "G", False, "D:\\rescue\\g.img")
+        self.assertEqual(gentle[:4], ["scan", "--volume", "G:", "--gentle"])
+        self.assertIn("--inline-surgical", gentle)
+        self.assertIn("--final-surgical", gentle)
         self.assertEqual(
-            gentle,
-            ["scan", "--volume", "G:", "--gentle", "--make-image", "D:\\rescue\\g.img",
-             "--yes", "--no-open"],
+            gentle[gentle.index("--make-image") + 1], "D:\\rescue\\g.img"
         )
+        self.assertEqual(gentle[-2:], ["--yes", "--no-open"])
         very_slow = gui.job_argv_for(presets.VERY_SLOW_RESCUE, "G", False, "D:\\rescue\\g.img")
+        self.assertEqual(very_slow[:4], ["scan", "--volume", "G:", "--gentle"])
+        self.assertEqual(very_slow[very_slow.index("--block-size") + 1], "4K")
+        self.assertIn("--final-surgical", very_slow)
+        self.assertNotIn("--inline-surgical", very_slow)
         self.assertEqual(
-            very_slow,
-            ["scan", "--volume", "G:", "--gentle", "--block-size", "4K",
-             "--make-image", "D:\\rescue\\g.img", "--yes", "--no-open"],
+            very_slow[very_slow.index("--make-image") + 1], "D:\\rescue\\g.img"
         )
+        self.assertEqual(very_slow[-2:], ["--yes", "--no-open"])
         # GUI 生成的参数必须是合法 CLI 参数，且模式字段映射到同一预设数值。
         for argv in (gentle, very_slow):
             parsed = cli.build_parser().parse_args(argv)

@@ -33,6 +33,7 @@ from .scan import (
     Region,
     ScanConfig,
     ScanEngine,
+    ScanStopped,
     build_plan,
     describe_plan,
     reopen_reader,
@@ -48,7 +49,7 @@ from .surgical import (
 )
 from .surgical import format_summary as format_surgical_summary
 from .trend import compare_clusters, format_trend
-from .util import IntervalSet, human_size, iso_time, parse_size, to_json
+from .util import IntervalSet, human_size, iso_time, now_iso, parse_size, to_json
 from .viz import write_html
 
 STATUS_TEXT = {
@@ -562,6 +563,109 @@ def _generate_check_outputs(
         store, scan_id, out_dir, preset_key=preset_key
     )
     return report, outputs
+
+
+def _run_final_surgical(
+    reader,
+    store: Store,
+    scan_id: int,
+    image_writer,
+    *,
+    pause_every: int = 64,
+    pause_seconds: float = 1.0,
+    timeout_s: float = 3.0,
+    progress=None,
+) -> tuple[dict, str, int]:
+    """扫描/Pass 2 完成后的残余 4K 确认（仅 --final-surgical 开启）。
+
+    复用现有 SurgicalRunner / surgical_queue；把残余坏块再过一遍 4K，
+    可读的写回镜像并裁剪 bad_blocks。若中途掉盘/中断，已保存的 surgical_queue
+    断点可继续由 ``resume`` 或 ``surgical <id>`` 消费，不新增 DB schema。
+    """
+    stats = store.stats(scan_id)
+    if image_writer is None:
+        return stats, "done", 0
+    bad_rows = store.bad_blocks(scan_id, state="bad")
+    if not bad_rows:
+        eventlog.info(
+            "FINAL_SURGICAL", "没有残余坏块，跳过最终 4K 确认",
+            scan_id=scan_id,
+        )
+        return stats, "done", 0
+    remaining = sum(int(row["end"]) - int(row["start"]) for row in bad_rows)
+    print(
+        f"\n最终 4K 确认回扫: 残余坏块 {human_size(remaining)}，"
+        f"每成功读 {int(pause_every)} 个块暂停 {float(pause_seconds):g}s ...",
+        file=sys.stderr,
+    )
+    eventlog.info(
+        "FINAL_SURGICAL", "开始扫描完成后的残余 4K 确认回扫",
+        scan_id=scan_id,
+        remaining_bad_bytes=remaining,
+        bad_rows=len(bad_rows),
+        pause_every=max(0, int(pause_every)) or None,
+        pause_seconds=max(0.0, float(pause_seconds)),
+    )
+    store.update_scan(scan_id, status="running", error="", finished_at="")
+    config = SurgicalConfig(
+        step=4096,
+        timeout_s=max(0.5, min(3.0, float(timeout_s or 3.0))),
+        retries=0,
+        cooldown_s=0.0,
+        checkpoint_s=1.0,
+        pause_every=max(0, int(pause_every)),
+        pause_seconds=max(0.0, float(pause_seconds)),
+    )
+    runner = SurgicalRunner(
+        reader, store, scan_id, config, image=image_writer,
+        progress=progress, label=f"最终 4K 确认 #{scan_id}",
+    )
+    try:
+        stats = runner.run()
+    except DeviceLost as exc:
+        fresh = store.stats(scan_id)
+        fresh["status"] = "device_lost"
+        fresh["finished_at"] = ""
+        fresh["final_surgical_complete"] = False
+        store.merge_stats(scan_id, fresh)
+        store.update_scan(scan_id, status="device_lost", error=str(exc))
+        eventlog.warn(
+            "FINAL_SURGICAL", "最终 4K 确认时设备掉线，已保存断点",
+            scan_id=scan_id, error=str(exc),
+        )
+        print(f"\n⚠️ 最终 4K 确认时设备掉线: {exc}", file=sys.stderr)
+        return fresh, "device_lost", 3
+    except ScanStopped:
+        fresh = store.stats(scan_id)
+        fresh["status"] = "paused"
+        fresh["finished_at"] = ""
+        fresh["final_surgical_complete"] = False
+        store.merge_stats(scan_id, fresh)
+        store.update_scan(scan_id, status="paused", error="用户中断（最终 4K 确认）")
+        eventlog.warn(
+            "FINAL_SURGICAL", "最终 4K 确认被用户中断，已保存断点",
+            scan_id=scan_id,
+        )
+        print("\n已中断，最终 4K 确认断点已保存。", file=sys.stderr)
+        return fresh, "paused", 130
+
+    finished = now_iso()
+    stats["status"] = "done"
+    stats["finished_at"] = finished
+    stats["final_surgical_complete"] = True
+    bad_summary = store.bad_summary(scan_id)
+    stats["verified_bad_bytes"] = int(bad_summary.get("bad_bytes") or 0)
+    store.update_scan(scan_id, status="done", finished_at=finished, error="")
+    store.merge_stats(scan_id, stats)
+    eventlog.info(
+        "FINAL_SURGICAL", "残余 4K 确认完成",
+        scan_id=scan_id,
+        recovered_bytes=stats.get("surgical_recovered_bytes", 0),
+        remaining_bad_bytes=bad_summary.get("bad_bytes", 0),
+        jobs=stats.get("surgical_jobs", 0),
+        done_jobs=stats.get("surgical_done_jobs", 0),
+    )
+    return stats, "done", 0
 
 
 def _print_check_summary(report: dict, outputs: dict[str, Path] | None = None) -> None:
@@ -1801,6 +1905,15 @@ def cmd_scan(args) -> int:
         return 2
     check_mode = bool(getattr(args, "_check_mode", False))
     config = getattr(args, "_config_override", None) or _scan_config(args)
+    final_surgical = bool(getattr(args, "final_surgical", False)) and not check_mode
+    final_pause_every = int(getattr(args, "final_surgical_pause_every", 64) or 0)
+    final_pause_seconds = float(getattr(args, "final_surgical_pause_seconds", 1.0) or 0.0)
+    if final_surgical and not getattr(args, "make_image", None):
+        print("--final-surgical 必须与 --make-image 一起使用（4K 确认需要写回镜像）", file=sys.stderr)
+        return 2
+    if final_pause_every < 0 or final_pause_seconds < 0:
+        print("--final-surgical-pause-every / --final-surgical-pause-seconds 不能为负", file=sys.stderr)
+        return 2
     eventlog.start(
         avoid_drive=_source_drive_of_target(getattr(args, "volume", "") or "", "volume")
     )
@@ -1943,6 +2056,9 @@ def cmd_scan(args) -> int:
                 "size": size,
                 "raw_target": raw_target,
                 "report_dir": str(report_dir),
+                "final_surgical": final_surgical,
+                "final_surgical_pause_every": final_pause_every,
+                "final_surgical_pause_seconds": final_pause_seconds,
             }
         )
         if check_mode:
@@ -2091,6 +2207,19 @@ def cmd_scan(args) -> int:
             status_code = 3
         elif status == "aborted":
             status_code = 1
+
+        if status == "done" and final_surgical and image_writer is not None:
+            stats, status, status_code = _run_final_surgical(
+                reader,
+                store,
+                scan_id,
+                image_writer,
+                pause_every=final_pause_every,
+                pause_seconds=final_pause_seconds,
+                timeout_s=config.timeout_s,
+                progress=printer,
+            )
+            printer.done()
 
         summary = stats or store.stats(scan_id)
         _log_scan_end(scan_id, status, summary, status_code)
@@ -2546,6 +2675,25 @@ def cmd_resume(args) -> int:
             status_code = 3
         elif status == "aborted":
             status_code = 1
+        if (
+            status == "done"
+            and not is_check_scan
+            and bool(config_data.get("final_surgical"))
+            and image_writer is not None
+        ):
+            stats, status, status_code = _run_final_surgical(
+                reader,
+                store,
+                int(row["id"]),
+                image_writer,
+                pause_every=int(config_data.get("final_surgical_pause_every", 64) or 0),
+                pause_seconds=float(
+                    config_data.get("final_surgical_pause_seconds", 1.0) or 0.0
+                ),
+                timeout_s=config.timeout_s,
+                progress=printer,
+            )
+            printer.done()
         summary = stats or store.stats(int(row["id"]))
         _log_scan_end(int(row["id"]), status, summary, status_code)
         done_total = int(summary.get("scanned_bytes") or 0) + int(summary.get("bad_bytes") or 0)
@@ -3682,6 +3830,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--inline-surgical-pause-seconds", type=float, default=0.5,
         help="内联降级主动暂停秒数（默认 0.5）；计入 inline_surgical_cooldown_s，不计入 io_elapsed_s",
+    )
+    p.add_argument(
+        "--final-surgical", action="store_true", default=False,
+        help=(
+            "扫描与 Pass 2 完成后，若仍有残余坏块，自动执行一次 4K 定点确认回扫；"
+            "需要同时用 --make-image/--create-image 指定镜像（新抢救预设默认启用）"
+        ),
+    )
+    p.add_argument(
+        "--final-surgical-pause-every", type=int, default=64,
+        help="最终 4K 确认每成功读取 N 个块后主动暂停（默认 64）",
+    )
+    p.add_argument(
+        "--final-surgical-pause-seconds", type=float, default=1.0,
+        help="最终 4K 确认主动暂停秒数（默认 1.0）；暂停计入冷却，不计入 IO 耗时",
     )
     p.add_argument(
         "--lost-after", type=int, default=3,

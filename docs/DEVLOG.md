@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.3.0**（2026-12-15）。
+> 当前版本：**V1.3.1**（2026-12-15）。
 
 ---
 
@@ -36,6 +36,7 @@
 | 体检（V1.3.0） | 日常只读健康检查 | ✅ `resilientdisk check`：单遍只读、不跑 Pass 2/inline/surgical，三档结论 + Top 5 受影响文件 + 建议 |
 | 交互引导（V1.3.0） | 5 档模式预设 + 默认 GUI | ✅ `presets.py` CLI/GUI 共用；Tkinter GUI 默认入口，无 tkinter 回退原文本向导 `wizard` |
 | 续传易用（V1.3.0） | 不用记 scan_id | ✅ `resume` 无参数列出未完成扫描并交互选择；`resume --latest`；旧 `resume <id>` 不变 |
+| 两段式 4K 回收（V1.3.1） | 温柔抢救预设现场 inline + 结束后残余 4K | ✅ `--inline-surgical` + `--final-surgical`；真实设备只验证到 inline，final 阶段由合成介质端到端测试覆盖 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -45,6 +46,12 @@
 
 ### 1.2 版本历史
 
+- **V1.3.1（2026-12-15）**：抢救预设两段式 4K 回收。`GENTLE_RESCUE` 预设新增
+  `--inline-surgical`（暂停 64/0.5s）与 `--final-surgical`，`VERY_SLOW_RESCUE` 新增
+  `--final-surgical`；旧 `scan --gentle --make-image` 默认不变。修复 `Win32Reader` 把
+  `OSError.errno` 归一化到 `ReadError.winerror`。真实 H: 盘验证 inline 生效（3 次事件、
+  找回 1,511,424 B），约 8.04 GB 掉线，Pass 2 / final 4K 未在真机跑到。测试 **296** 项；
+  重新打包 `resilientdisk-V1.3.1-win64.zip`。
 - **V1.3.0（2026-12-15）**：体检 vs 抢救双模式。新增只读体检 `check`（`--quick`、
   `--create-image`/`--make-image`），简化报告写入 `ResilientDisk_Reports/check_<时间戳>/`；
   新增 5 档模式预设（`presets.py`，CLI/GUI 共用；`scan --conservative`、`scan --no-image`）；
@@ -638,6 +645,84 @@ GUI 是朴素的（不美化、不联网、不常驻、不写源设备）：
 
 ---
 
+### 3.17 温柔抢救预设的两段式 4K 回收（V1.3.1）
+
+#### 实盘证据：Pass 2 后仍需“残余 4K 确认”
+
+scan #7（H:，NTFS，31,004,295,168 B）真实跑完 V1.3.0 温柔抢救后，最终仍有
+19,939,328 B 坏块（Pass 2 已找回 229,376 B）。之后手动执行一次
+`surgical 7 --step 4K --surgical-pause-every 64 --surgical-pause-seconds 1.0`：
+
+- 12/12 个残余坏块任务完成，4.81s；扫描 19,939,328 B，找回 **331,776 B（81 个 4K 块）**，
+  剩余 **19,607,552 B**；
+- 找回集中在两段：`4,093,902,848–4,094,066,688`（163,840 B，原 512K 块的 31.25%）与
+  `19,704,639,488–19,704,807,424`（167,936 B）；
+- 两段都位于**第一轮 512K 直接失败的块**内，而不是 Pass 2 的逃逸区间。原因：
+  `GENTLE_RESCUE` 此前 `inline_surgical=false`；Pass 2 只消费 `rescan_queue` 的逃逸区间，
+  不重扫所有原始 512K 失败块；于是这些块内的可读 4K 页只能等手动 `surgical` 才被找回；
+- 手动回扫写回镜像的内容非零（第一段 163,840 B 全非零；第二段 165,778/167,936 B 非零），
+  确认是真实内容恢复，不只是计数变化。
+
+#### 补丁：inline 现场 4K + final 残余 4K 确认
+
+不改旧 CLI 默认，不改 DB schema；只更新新抢救预设并新增显式开关：
+
+1. `GENTLE_RESCUE.extra_scan_args` 带 `--inline-surgical`（每成功 64 个 4K 暂停 0.5s）与
+   `--final-surgical`（每成功 64 块暂停 1.0s）；`VERY_SLOW_RESCUE` 带 `--final-surgical`
+   （自身已 4K，无需 inline）。体检/保守预设和旧 `scan --gentle --make-image` 默认不变；
+2. `scan --final-surgical` 必须同时有 `--make-image`/`--create-image`；扫描第一轮 + Pass 2
+   完成后，若 `bad_blocks` 仍有残余，调用现有 `SurgicalRunner` 再扫一遍 4K。读出的 4K 写回
+   同一镜像、裁剪 `bad_blocks`、记录 `recovered_ranges(source='surgical')`，统计沿用
+   `surgical_*` 与原有“深度找回合计”，无需新增表/列；
+3. 自动阶段开始前把扫描状态置 `running`、清 `finished_at`；成功恢复 `done` 并写
+   `final_surgical_complete=true`。若 DeviceLost/ScanStopped，保存队列断点并把扫描状态置
+   `device_lost`/`paused`，`resume <id>` 先完成扫描收尾再继续未完成的 surgical_queue，
+   也可直接 `surgical <id>` 续跑；`verified_bad_bytes` 在最终阶段结束后刷新为最终残余；
+4. 日志新增 `[FINAL_SURGICAL]`：开始（残余字节/坏块行数/暂停参数）、完成（找回、剩余、
+   任务数）或掉盘/中断；`[END]` 由 `_log_scan_end` 记录最终 `surgical_*` 与 inline 统计。
+
+#### 实盘预跑暴露并修复的 Win32 错误码归一化 bug
+
+修复前源码实盘预跑时 `--inline-surgical` 配置已生效（inline=true、pause=64/0.5），但实时 DB
+`inline_surgical_events=0`。根因：`winio.read_overlapped` 抛的是
+`OSError(1117, message)`，Python 把它放进 `.errno=1117` 而 `.winerror=None`；
+`Win32Reader.read_at` 原来只取 `getattr(exc, "winerror", None)`，于是 `ReadError.winerror`
+为空，inline 资格判断 `winerror is not None` 直接失败。此前测试直接抛
+`ReadError(..., winerror=1117)`，因此没有覆盖真实 OSError 形态。现已把
+`winerror or errno` 归一化传入 `ReadError.winerror`，并加专门回归测试。
+
+#### V1.3.1 真实 H: 盘结果（仅验证到 inline）
+
+- 修复后源码 scan #1 在 H:（31,004,295,168 B NTFS）真实生效：`[BAD_REGION] ... winerror=1117
+  ... 设备在线` 后紧跟 `[INLINE_SURGICAL]`，`inline_surgical_events=3`，`recovered_ranges`
+  369 段 `source='inline_surgical'`，累计找回 **1,511,424 B（1.44 MB，369 个 4K 块）**、
+  inline 确认坏 **61,440 B（60 KB，15 个 4K 块）**。第一次失败块
+  `4,093,902,848–4,094,427,136` 当场找回 507,904 B / 524,288 B，仅剩 16,384 B 坏
+  （旧冻结版同偏移手动 surgical 仅找回 163,840 B）；
+- 最终 DB（`测试目录\data\resilientdisk.db` 快照，20:13:07）：`status=device_lost`、
+  `resume_pass=1`、`resume_region=13`、`resume_offset=8,628,994,048`、
+  `scanned_bytes=healthy_bytes=8,628,932,608`、`bad_bytes=61,440`、`rescued_bytes=0`、
+  `rescan_queue` 空、`surgical_queue` 空，无 `surgical_*` / `final_surgical_complete`
+  （**Pass 2 与自动 final 4K 未在真机跑到**）；`auto_reset_attempts=17`、
+  `auto_reset_success=true`、`auto_reset_circuit_broken=1`；
+- 掉线点 8,628,994,048：4K 读失败 1117 → 健康检查 CHECK_VERIFY WinError 5 + LBA 0 失败 →
+  `pnputil` 返回 50“设备等待系统重启”；后续多次 resume 在同一位置附近失败退出 3，
+  需要手动拔插或重启 Windows 才能继续；该次日志无 `[END]`（进程随后被中止）；
+- 风险判断：**保留当前预设行为，并在 README / Release Notes 明确告知**。inline 的每次 4K
+  失败沿用 V1.2.0 的健康检查/硬错误立即判定路径，比旧 512K 扫描多出健康检查与可能的软复位
+  尝试；极端濒死设备更易进入 pnputil 待重启状态。旧 `scan --gentle --make-image`（不带新开关）
+  仍可避开；不声称“完整实盘通过”。
+
+#### 测试
+
+- 新增 `tests/test_rescue_final4k.py`（6 项）：预设参数开关及旧 CLI 默认不变；GUI 新抢救预设；
+  `--final-surgical` 必须配镜像；合成介质“512K 失败、inline 恢复前 2 个 4K 后 fail-stop、
+  final 阶段找回其余 127 个 4K”端到端，校验镜像数据与报告三类记账；无残余时自动跳过；
+  final 阶段连续 4K 失败且健康检查离线时保存 pending surgical_queue 并把扫描置 `device_lost`；
+- 全量 **296 项通过**（原有 289 + 补丁 7）。
+
+---
+
 ## 四、运行日志
 
 面向“把日志直接贴给 AI 定位 Bug”设计，**极度克制**：
@@ -666,6 +751,7 @@ GUI 是朴素的（不美化、不联网、不常驻、不写源设备）：
 | `[SURGICAL]` | 定点回扫开始/完成：待扫字节、步长、超时、过滤条件、暂停参数、累计计数；`rate_basis=session` |
 | `[SURGICAL_CHECKPOINT]` | V1.1.1：掉盘/中断/`--max-bytes` 保存断点时的游标与累计计数 |
 | `[INLINE_SURGICAL]` | V1.2.0：进入 4K 内联降级 / 续跑 / 完成，单块成功失败计数与提前终止原因 |
+| `[FINAL_SURGICAL]` | V1.3.1：扫描+Pass 2 完成后残余 4K 确认开始/完成/掉线/中断（跳过时也记一条） |
 | `[VERIFY]` | V1.2.0：镜像完整性自检结果（SHA-256、样本通过数、不打开设备） |
 
 > 排查软复位时，把整个 `logs\resilientdisk_*.log` 贴出来即可；

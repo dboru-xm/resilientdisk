@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.3.0**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.3.1**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -22,7 +22,7 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **289** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **296** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -87,6 +87,17 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 12. V1.3.0：模式预设 5 档见 README/DEVLOG 3.16；`scan --conservative`（64K/10s/1500ms/1s）
     默认不建镜像；`scan --no-image` 与 `--make-image` 同给时取消镜像。抢救 GUI 默认勾选镜像
     且不可取消。CLI/DB schema 不改；不改 V1.1.0 三态/强逃/纠正，不改 surgical/verify。
+13. V1.3.1：`GENTLE_RESCUE` 预设新增 `--inline-surgical`（每64个4K成功暂停0.5s）
+    与 `--final-surgical`；`VERY_SLOW_RESCUE` 新增 `--final-surgical`。旧 `scan --gentle
+    --make-image` 默认不变。`--final-surgical` 必须同用镜像；扫描+Pass2完成后对残余
+    `bad_blocks` 自动调用 `SurgicalRunner` 4K 确认，继续写回同一镜像并沿用 `surgical_*`
+    统计；结束后刷新 `verified_bad_bytes`/finished_at。中途掉盘/中断保留扫描
+    `device_lost`/`paused` 与 surgical_queue 断点，`resume <id>` 或 `surgical <id>` 可续；
+    无 DB schema 变更，新增 `[FINAL_SURGICAL]` 日志。另修复 `Win32Reader`：真实
+    `OSError(1117, ...)` 的错误码在 `.errno` 而 `.winerror=None`，现归一化传入
+    `ReadError.winerror`，否则 inline 的 `winerror is not None` 资格判断会在真实设备失效。
+    真实 H: 盘验证只到 inline（3 次事件、找回 1,511,424 B），约 8.04 GB 掉线后
+    Pass 2 / final 4K 未在真机跑到；不能宣称完整实盘通过。DEVLOG 3.17，测试 **296**，已打包 v1.3.1。
 
 ## 统计口径
 
@@ -123,10 +134,11 @@ python -m resilientdisk surgical 1 --surgical-pause-every 64 --surgical-pause-se
 python -m resilientdisk surgical 1 --offset-start 64M --offset-end 128M
 python -m resilientdisk surgical 1 --file "\DCIM\100.MOV"
 python -m resilientdisk scan --volume G --make-image D:\rescue\G.img --inline-surgical
+python -m resilientdisk scan --volume G --gentle --make-image D:\rescue\G.img --inline-surgical --final-surgical
 python -m resilientdisk verify 1
 python -m resilientdisk resume --latest   # 续传最近未完成（或 resume 无参交互选择）
 python -m unittest discover -s tests -t tests -v
-.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.0 含 tkinter）
+.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.1 含 tkinter）
 ```
 
 ## 已知问题
@@ -137,16 +149,20 @@ python -m unittest discover -s tests -t tests -v
   但只接受唯一命中；找不到或出现歧义时仍需人工在磁盘管理确认。
 - 逃逸模式会把坏区边界外最多一个跳跃步长保守标记为坏块，第二轮 4K 补扫会修正。
 - 4Kn 设备未实机验证；代码已覆盖对齐与两种几何布局。
+- V1.3.1 的抢救预设默认带 `--inline-surgical`：失败的 4K 会走健康检查链路（硬错误立即检查），极端濒死设备可能更频繁
+  触发软复位尝试，`pnputil` 返回 50/3010 时需要手动拔插或重启 Windows；不想承担可用旧命令
+  `scan --gentle --make-image PATH`（不带 `--inline-surgical --final-surgical`）。
 - 未签名发布：SmartScreen 可能提示“未知发布者”，签名工作流见
   `.github/workflows/release-signing.yml`（待 SignPath OSS 审核）。
 
 ## 文档地图
 
-- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.0 及历史变更。
+- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.1 及历史变更。
 - `docs/DEVLOG.md`：架构、数据表、底层 API 踩坑、软复位原理、Known Issues、历史修复。
 - `docs/FIELD-TEST-2026-12-11.md`：真实濒死录音笔实测战报（131 次软复位/0 成功）。
 - `docs/PHASE1-2-ACCEPTANCE.md`：阶段一/二逐项验收对照（历史文档）。
-- `PROGRESS.md`：V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
+- `PROGRESS.md`：V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
+- `docs/RELEASE_NOTES_V1.3.1.md`：V1.3.1 Release 说明（两段式 4K 回收、真实设备验证范围、风险、发布包）。
 - `docs/RELEASE_NOTES_V1.3.0.md`：V1.3.0 Release 说明（体检 vs 抢救、兼容性、验证、发布包）。
 - `docs/RELEASE_NOTES_V1.2.0.md`：V1.2.0 Release 说明（整合 V1.1.0 / V1.1.1 / V1.2.0）。
 - `docs/RELEASE_NOTES_V1.1.1.md`：V1.1.1 Release 说明。

@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
 > 更新时间：2026-12-15
-> 版本：**V1.3.1**
+> 版本：**V1.3.2**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -15,8 +15,11 @@
 > 参数与 DB schema 的前提下，新增 `check` 只读体检、5 档模式预设（CLI/GUI 共用）、
 > `resume` 无参/`--latest`、默认 Tkinter GUI 向导。**V1.3.1** 为抢救预设加入
 > `--inline-surgical` 4K 现场降级与 `--final-surgical` 结束后残余 4K 确认，并修复真实设备
-> `OSError.errno` → `ReadError.winerror` 归一化；**296 项测试通过**，已重新打包
-> `resilientdisk-V1.3.1-win64.zip`；只新增 `v1.3.1` tag，`v1.3.0` / `v1.2.0` / `v1.0.1` 未动。
+> `OSError.errno` → `ReadError.winerror` 归一化。**V1.3.2** 基于冻结版 V1.3.1 真机 scan #8
+> （整盘完成、final 4K 跑完，但 51 次 `[LOST]`/软复位、资源管理器未显示掉盘）复盘健康判定：
+> 补诊断字段、CHECK_VERIFY `access=0` 回退、首次离线 0.5s×2 复测、inline 块内健康检查节流；
+> **305 项测试通过**，已打包 `resilientdisk-V1.3.2-win64.zip`。发布标签流程见 `docs/RELEASE_WORKFLOW.md`：
+> `v1.3.0` / `v1.3.1` 已推 Gitee，`v1.3.2` 按该流程推送；旧 tag 不改写。
 
 ## 一、状态总览
 
@@ -53,9 +56,132 @@
 | **V1.3.0**：Tkinter GUI 默认入口 / 文本向导保留 `wizard` / 无 tkinter 回退 / 打包含 tkinter | ✅ 完成 |
 | **V1.3.0**：README / DEVLOG 3.16 / RELEASE_NOTES_V1.3.0 / 版本 1.3.0 / PROGRESS | ✅ 完成 |
 | **V1.3.1**：抢救预设启用 `--inline-surgical` + `--final-surgical` 两段式 4K 回收 | ✅ 完成（已打包 `v1.3.1`） |
-| 自动化测试 | ✅ **296 项通过**（269 + V1.3.0 新增 20 + 补丁新增 6 + 真实 OSError 形态 1） |
-| Gitee 推送 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
+| **V1.3.2**：健康判定修复（诊断字段 / CHECK_VERIFY access=0 回退 / 离线复测 / inline 节流） | ✅ 完成（已打包 `v1.3.2`） |
+| 自动化测试 | ✅ **305 项通过**（V1.3.1 的 296 + V1.3.2 新增 9） |
+| Gitee 标签推送 | ✅ v1.3.0 / v1.3.1 已补推（2026-12-15）；v1.3.2 按 `docs/RELEASE_WORKFLOW.md` 推送 |
+| Gitee Release 附件 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零补二、V1.3.2：冻结版 V1.3.1 真机 scan #8 复盘与健康判定修复（2026-12-15）
+
+### 1. 真机复测结果（V1.3.1 冻结版，全流程结束）
+
+- 运行位置：`D:\ResilientDisk Releases\resilientdisk-V1.3.1-win64\`（`resilientdisk.exe wizard`，
+  `frozen=true`）；证据未覆盖：
+  - 日志：`logs\resilientdisk_20261215_203353.log`（573 行）
+  - 报告：`ResilientDisk_Reports\scan_20261215_203353\scan-8-report.md/.json` 等 6 份
+  - 镜像：`ResilientDisk_Images\rescue_20261215_203322.img`（31,004,295,168 B）
+  - DB：`%LOCALAPPDATA%\ResilientDisk\resilientdisk.db` 的 scan #8（已复制快照分析）
+- 结果：20:34:34 → 20:43:21（414.23 s），`status=done`；`scanned=healthy=31,003,107,328`、
+  `bad_bytes=1,187,840`、`slow_bytes=0`；inline **15 次事件、找回 6,938,624 B（1,694 个 4K 段）**、
+  inline 确认坏 438,272 B；**自动 final 4K 跑完：19/19 任务、扫描 1,187,840 B、找回 0 B**、
+  `final_surgical_complete=true`；`escaped_bytes=0`/`rescan_jobs=0`（无逃逸，Pass 2 无事可做）；
+- 关键异常：`auto_reset_attempts=51`、`health_checks=124`、`health_online=72`、`health_offline=51`。
+
+### 2. “资源管理器没有掉盘，却多次掉盘重连”的原因（日志证据）
+
+- 51 条 `[LOST]` 的 `health` 全部为 `失败（check_verify，WinError 5）：[Errno 5] 拒绝访问。`，
+  **没有一条** `盘符已消失`/`method=drive_letter`；判离线时盘符位图检查仍然为真；
+- 72 条在线 `[BAD_REGION]` 全部 `check_verify_ok=false lba0_ok=true` → **CHECK_VERIFY 在这次运行里从未成功**，
+  在线全靠单次 LBA 0 读成功；一旦紧接坏 4K 失败后的 LBA 0 读失败，就 `online=False` →
+  `DeviceLost` → `[LOST] 触发掉盘熔断` → `pnputil` 软复位；
+- 51 条 `[LOST]` **全部在 15 个 inline 4K 区块内部**；inline 每个失败 4K 原本都
+  `_note_failure(..., hard_immediate=True)` 立即健康检查；
+- 51 次软复位全部成功：48 次主节点 `pnputil` 返回 0；3 次主节点返回 **3010**（需重启完成配置），
+  改重启 USB 父节点 `USB\VID_13FE&PID_4100\...` 成功；每次轮询第 1 次探测就绪（LBA 0 0.06–0.08s）；
+  `[LOST]`→`[RESET_SUCCESS]` 平均 0.771 s（0.342–2.644 s）；复位成功后从同一 4K 偏移续跑；
+  因为每次复位成功，`reset-fail-limit` 熔断器没打开（`auto_reset_circuit_broken=0`）；
+- Windows System 日志 20:33–20:44 仅 8 条事件：2 条 disk 51 分页警告、3 条 Kernel-PnP 225
+  （时刻正好对应 3 次 3010 回退）、2 条音频信息、1 条 DCOM 警告；**无 USB 断开事件**。
+- 结论：这是“**盘符仍在，但 CHECK_VERIFY 与单次 LBA 0 探测都失败**”被程序按离线处理并自动软复位，
+  不是物理拔盘；资源管理器看 H: 一直在是合理的。现有日志无法再区分 LBA 0 是超时、拒绝访问还是
+  1117，因为旧 `HealthCheck` 没保存 `lba0_winerror/lba0_message`，`describe()` 只打印了 CHECK_VERIFY 的
+  WinError 5（在线时也是它）。
+
+### 3. 与 scan #7 / 上一轮源码测试的数据差异
+
+- V1.3.0 scan #7：最终坏 19,607,552 B（手动 surgical 找回 331,776 B）；V1.3.1 scan #8：坏 1,187,840 B。
+  对齐 scan #7 的旧坏区 19,607,552 B：**5,390,336 B** 被本次 inline 找回；**1,073,152 B** 仍坏；
+  **13,144,064 B** 本次直接 512K 读成功（连 inline 都没触发）；
+- 本次 inline 找回的 6,938,624 B 中有 **1,548,288 B** 不在旧坏区；本次坏块 **114,688 B** 不在旧坏区；
+- 上一轮源码测试（测试目录 scan #1）在约 8.02–8.04 GB 中止，只有约 1.4 MB inline 找回且未跑到
+  final/Pass 2，不能与完整 scan #8 对比；
+- 结论：新预设 512K 失败即 inline 4K、不再逃逸（`escaped_bytes=0`），所以“元凶”从大范围逃逸保守估算
+  变为小范围精确 4K 坏块；同时同一位置异时读取成功/失败本身存在波动（连坐误判 + 设备状态），
+  各次坏块总量不能逐字节直接比较。数据处理口径没变，坏块仍来自实际读取，final 4K 已复核残余。
+
+### 4. 代码修改（V1.3.2）
+
+- `resilientdisk/readers.py`：`HealthCheck` 新增 `drive_letter`、`check_verify_winerror`、
+  `check_verify_message`、`lba0_winerror`、`lba0_message`（都有默认值）；`describe()` 分别输出
+  CHECK_VERIFY / LBA 0 的成败、错误码/原因，并区分“盘符已消失（设备不在线）”与
+  “盘符仍在，但 CHECK_VERIFY 与 LBA 0 均失败（设备 IO 无响应）”；`Win32Reader.health_check` 透传字段；
+- `resilientdisk/winio.py`：`check_volume_ready` 在 `GENERIC_READ` 句柄的 `CHECK_VERIFY` 返回
+  `ERROR_ACCESS_DENIED(5)` 时，用 `access=0` 新开句柄再试一次 CHECK_VERIFY（旧代码打开成功就
+  break，从不尝试）；成功则 `check_verify_ok=true`；结果附带 `check_verify_message`/`lba0_message`；
+- `resilientdisk/scan.py`：新增 `OFFLINE_CONFIRM_RETRIES=2`、`OFFLINE_CONFIRM_DELAY_S=0.5`、
+  `confirmed_health_check(reader, timeout_s, control)`；首次 `verified + online=False` 后隔 0.5s
+  复测最多 2 次（共 3 次；`ScanControl.wait` 可被 Ctrl+C 打断），任一次在线就返回在线，全部失败才离线。
+  `ScanEngine._health_check` 使用它；`_note_failure` 的 `[LOST]`/`DeviceLost` 文案按 `drive_letter`
+  区分原因并保留“疑似假死”；inline 块内失败 4K 的 `_note_failure(... hard_immediate=True)` 改为
+  `hard_immediate=False`：进入 inline 前的 512K 失败已 force_check 在线，块内改为
+  `lost_after` 连续失败阈值 + `health_min_interval_s`（默认 5s）节流；致命错误码仍在
+  `_read_block` 立即熔断；`inline_surgical_fail_stop` 默认 16 仍限制块内最坏情况；
+- `resilientdisk/surgical.py`：`SurgicalRunner._check_health` 同样改用 `confirmed_health_check`
+  （`ScanStopped` 原样上抛，其他异常仍转 DeviceLost）；
+- 无 CLI 参数变化、无 DB schema 变更、不写源设备。
+
+### 5. 测试与文档
+
+- 新增 `tests/test_v132_health.py` **9 项**：CHECK_VERIFY `access=0` 回退成功；LBA 0 OSError(1117)
+  错误/消息保留；LBA 0 超时 message 且 `lba0_winerror=None`；`describe()` 区分盘符消失/盘符仍在线
+  IO 无响应/在线时同时提 CHECK_VERIFY 失败与 LBA0 成功；`Win32Reader.health_check` 透传字段；
+  首次离线后复测在线 → `escape` 不抛 DeviceLost；持续离线 → 1+2 次检查后抛 DeviceLost 且含
+  “盘符仍在”“疑似假死”；inline 1 MiB 全坏首 512K → `health_calls=1`（旧逻辑 17）；
+- 更新 `tests/test_health_rescan.py` 两处 exact `health_calls` → `1 + OFFLINE_CONFIRM_RETRIES`；
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 305 tests — OK**
+  （日志 `tests\.tmp\full_v132_pre.log` 是版本 bump 前；最终 `tests\.tmp\full_v132.log`）；
+- 新增 `docs/RELEASE_WORKFLOW.md`（tag 不可变 / 交付即推 / 展示层合并小版本），更新
+  `README.md`、`docs/DEVLOG.md` 3.18、`AGENTS.md`、`docs/HANDOFF_NEXT_SESSION.md`、
+  `docs/RELEASE_NOTES_V1.3.2.md`；
+- 版本号：`resilientdisk.__version__ = "1.3.2"`、`pyproject.toml` `version = "1.3.2"`、
+  `version_info.txt` `(1,3,2,0)` / `1.3.2.0`；`tests/test_v110_features.py` 版本断言同步；
+- Git：`v1.3.1` 先推（`master 63d4860..dc74d9b`，tag v1.3.1），`v1.3.0` tag 补推；V1.3.2
+  提交/打包/新 tag（见下）。
+
+### 6. 构建与发布
+
+- 构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`，含 tkinter/Tcl/Tk；
+  日志 `tests\.tmp\build_v132.log`）；
+
+| 项目 | 结果 |
+|---|---|
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,306,739 字节**，`FileVersion/ProductVersion=1.3.2.0` |
+| exe SHA256 | `CED672A846B14E611201498543564D7832505D90CD9A64C3C1CD15832D0018A6` |
+| onedir 目录 | `dist\resilientdisk\`，**27,803,765 字节**，**953 个文件**（含 Tk/Tcl 与 `fix_drive_letter.bat`，无 logs/db） |
+| 发布包 | `dist\resilientdisk-V1.3.2-win64.zip`，**11,976,985 字节**，**953 个文件 + 1 个目录条目（954 条目）** |
+| 发布包 SHA256 | `C58F6385E54AA90032627E892347FA4ADF1CE902C4939F6056C57CD0E1015D96` |
+
+- 冻结版冒烟（`tests\.tmp\v132_frozen` 数据/日志重定向，`tests\.tmp\v132_extract` 为 zip 解压）：
+  `--version` → `ResilientDisk 1.3.2`；`scan/check/resume/surgical --help` 退出码均 0，`scan --help`
+  含 `--final-surgical*`；冻结版合成 2 MiB 镜像 `--final-surgical` 端到端扫描退出码 0、`status=done`、
+  `bad_bytes=0`、final 跳过、镜像 SHA-256 与源一致、输出 6 份报告；`--final-surgical` 缺镜像退出码 2
+  且不建 DB；解压 953 文件、含 `fix_drive_letter.bat`、无 logs/db、README 与仓库一致、exe SHA 一致、
+  PE 版本 1.3.2.0、含 `_tkinter.pyd`/`tcl86t.dll`/`tk86t.dll`；
+- 提交与 tag：本会话在 V1.3.1 已推送之后本地提交 V1.3.2、创建 annotated tag `v1.3.2` 并推送
+  `master` 与 `v1.3.2`；`v1.3.1` / `v1.3.0` tag 指向未动（详见 `docs/RELEASE_WORKFLOW.md`）；
+- Gitee 推送记录：`v1.3.1`（`master 63d4860..dc74d9b`）、`v1.3.0`（补推 tag；提交 103628a 此前已随
+  master 在远端）、`v1.3.2`（本版，见 `git ls-remote --tags origin`）；
+- Gitee Release 附件上传（zip）由用户执行/确认；本环境已把 V1.3.2 zip 放到发布包位置（见下表）。
+
+### 7. 待办
+
+- **V1.3.2 尚未真机复测**：本轮修复只经过合成/单元回归。待用户在设备恢复后，用 V1.3.2 冻结版从
+  `D:\ResilientDisk Releases\resilientdisk-V1.3.1-win64\测试目录` 的 scan #1 断点继续 `resume 1`
+  或做一轮新的温柔抢救；重点看新日志是否打印 LBA 0 的错误码/原因、是否仍频繁复位、是否走完
+  Pass 2 + final 4K。不要覆盖/移动旧 `resilientdisk-V1.3.1-win64` 的 scan #8 证据。
+
+---
 
 ## 零补、V1.3.1：抢救预设两段式 4K 回收（2026-12-15）
 

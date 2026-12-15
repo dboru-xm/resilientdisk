@@ -10,6 +10,7 @@ from resilientdisk import cli, reset
 from resilientdisk.image import ImageWriter
 from resilientdisk.readers import BlockReader, FileReader, HealthCheck, ReadError
 from resilientdisk.scan import (
+    OFFLINE_CONFIRM_RETRIES,
     DeviceLost,
     ScanConfig,
     ScanEngine,
@@ -81,7 +82,8 @@ class TestFakeDeadCircuitBreaker(unittest.TestCase):
             ScanEngine(reader, store, scan_id, config).run(plan)
         reader.close()
         self.assertIn("假死", str(caught.exception))
-        self.assertEqual(reader.health_calls, 1)
+        # V1.3.2：首次判离线后会短退避复测；透传全部失败才熔断。
+        self.assertEqual(reader.health_calls, 1 + OFFLINE_CONFIRM_RETRIES)
         row = store.get_scan(scan_id)
         self.assertEqual(row["status"], "device_lost")
         self.assertGreaterEqual(store.stats(scan_id).get("health_checks", 0), 1)
@@ -108,7 +110,7 @@ class TestFakeDeadCircuitBreaker(unittest.TestCase):
         with self.assertRaises(DeviceLost):
             ScanEngine(reader, store, scan_id, config).run(plan)
         # ERROR_NOT_READY 属于设备级错误码，第 1 次失败就检查。
-        self.assertEqual(reader.health_calls, 1)
+        self.assertEqual(reader.health_calls, 1 + OFFLINE_CONFIRM_RETRIES)
         store.close()
 
     def test_health_check_passes_so_gentle_escape_continues(self):

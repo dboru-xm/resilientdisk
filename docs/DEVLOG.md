@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.3.1**（2026-12-15）。
+> 当前版本：**V1.3.2**（2026-12-15）。
 
 ---
 
@@ -37,6 +37,7 @@
 | 交互引导（V1.3.0） | 5 档模式预设 + 默认 GUI | ✅ `presets.py` CLI/GUI 共用；Tkinter GUI 默认入口，无 tkinter 回退原文本向导 `wizard` |
 | 续传易用（V1.3.0） | 不用记 scan_id | ✅ `resume` 无参数列出未完成扫描并交互选择；`resume --latest`；旧 `resume <id>` 不变 |
 | 两段式 4K 回收（V1.3.1） | 温柔抢救预设现场 inline + 结束后残余 4K | ✅ `--inline-surgical` + `--final-surgical`；真实设备只验证到 inline，final 阶段由合成介质端到端测试覆盖 |
+| 健康判定修复（V1.3.2） | 实测 scan #8 的 51 次 `[LOST]` 复盘 | ✅ `HealthCheck` 诊断字段、CHECK_VERIFY `access=0` 回退、离线 0.5s×2 复测、inline 块内健康检查节流 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -46,6 +47,12 @@
 
 ### 1.2 版本历史
 
+- **V1.3.2（2026-12-15）**：实测 scan #8（整盘完成、final 4K 跑完）后修复健康判定：未拔盘但
+  CHECK_VERIFY 与单次 LBA 0 探活失败会被判离线并反复 pnputil 软复位（51 次）。新增
+  `HealthCheck` 诊断字段并区分“盘符仍在但 IO 无响应”与“盘符消失”；`check_volume_ready`
+  在 GENERIC_READ 的 CHECK_VERIFY 返回 5 后用 `access=0` 再试；首次离线后 0.5s 复测最多 2 次；
+  inline 块内坏 4K 改为 `lost_after` + `health_min_interval_s` 节流。新增测试 9 项，总计 **305** 项；
+  重新打包 `resilientdisk-V1.3.2-win64.zip`。本版修复尚待真机复测。
 - **V1.3.1（2026-12-15）**：抢救预设两段式 4K 回收。`GENTLE_RESCUE` 预设新增
   `--inline-surgical`（暂停 64/0.5s）与 `--final-surgical`，`VERY_SLOW_RESCUE` 新增
   `--final-surgical`；旧 `scan --gentle --make-image` 默认不变。修复 `Win32Reader` 把
@@ -720,6 +727,94 @@ scan #7（H:，NTFS，31,004,295,168 B）真实跑完 V1.3.0 温柔抢救后，�
   final 阶段找回其余 127 个 4K”端到端，校验镜像数据与报告三类记账；无残余时自动跳过；
   final 阶段连续 4K 失败且健康检查离线时保存 pending surgical_queue 并把扫描置 `device_lost`；
 - 全量 **296 项通过**（原有 289 + 补丁 7）。
+
+---
+
+### 3.18 V1.3.2：实测 scan #8 的“假掉盘/51 次软复位”复盘与健康判定修复
+
+#### 实测现象（冻结版 V1.3.1，`resilientdisk.exe wizard`）
+
+- 位置：`D:\ResilientDisk Releases\resilientdisk-V1.3.1-win64\`；日志
+  `logs\resilientdisk_20261215_203353.log`（573 行），报告
+  `ResilientDisk_Reports\scan_20261215_203353\scan-8-report.*`，DB 为 `%LOCALAPPDATA%\ResilientDisk\resilientdisk.db`
+  的 scan #8；镜像 `ResilientDisk_Images\rescue_20261215_203322.img`（31,004,295,168 B）；
+- 结果：20:34:34 → 20:43:21，`status=done`，`elapsed_s=414.23`；`scanned=healthy=31,003,107,328`、
+  `bad_bytes=1,187,840`、`slow_bytes=0`；inline 15 次事件、找回 **6,938,624 B**（1,694 个 4K 段）、
+  inline 确认坏 438,272 B；自动 final 4K：19/19 任务、扫描 1,187,840 B、找回 0 B、
+  `final_surgical_complete=true`；`rescan_jobs=0`（无逃逸，Pass 2 无事可做）；
+- 异常指标：`auto_reset_attempts=51`、`health_checks=124`、`health_online=72`、`health_offline=51`。
+
+#### 日志证据：不是物理拔盘，是探活失败被判“掉盘”
+
+- 日志 51 条 `[LOST]` 的 `health` 全部是 `失败（check_verify，WinError 5）：[Errno 5] 拒绝访问。`，
+  没有一条是 `盘符已消失`/`method=drive_letter`；`drive_letter_present` 在这些时刻都返回真；
+- 健康检查判在线时也一样 `check_verify_ok=false`：全部 72 条 `[BAD_REGION]` 都是
+  `check_verify_ok=false lba0_ok=true`。也就是说 **CHECK_VERIFY 在这次运行里从未成功过一次**，
+  “在线”完全依赖单次 LBA 0 读成功；
+- 51 条 `[LOST]` **全部发生在 15 个 inline 4K 区块内部**，没有一条发生在普通 512K 扫描中；
+  失败 4K 读返回 1117，紧接着 `_note_failure(hard_immediate=True)` 做健康检查；一旦 LBA 0 那次
+  读也失败，就 `online=False` → 抛 `DeviceLost` → CLI 记录 `[LOST] 触发掉盘熔断` → `pnputil` 软复位；
+- 51 次软复位全部成功：48 次主节点 `pnputil` 返回 0；3 次主节点返回 **3010**（设备需重启才完成配置）
+  后改重启 USB 父节点成功；每次轮询第 1 次探测就绪，LBA 0 探测耗时 0.06–0.08s；从 `[LOST]` 到
+  `[RESET_SUCCESS]` 平均 0.771s（0.342–2.644s）；恢复后从同一个失败的 4K 偏移继续。
+  由于每次复位都成功，`--reset-fail-limit` 的失败熔断器一直没打开（`auto_reset_circuit_broken=0`）；
+- Windows System 日志在 20:33–20:44 共 8 条事件：2 条 disk 51 分页警告、3 条 Kernel-PnP 225
+  （时刻 20:38:05 / 20:39:53 / 20:41:15，正好对应 3 次 3010 回退）、2 条音频信息、1 条 DCOM 警告；
+  **没有 USB 断开类事件**。资源管理器显示 H: 仍在与日志一致；
+- 因此“多次掉盘重连”的真实含义是：**盘符还在，但 CHECK_VERIFY 与单次 LBA 0 探测同时失败，程序按
+  离线处理并自动软复位**。现有日志无法区分 LBA 0 当时是超时、ERROR_ACCESS_DENIED 还是 1117——
+  `HealthCheck` 之前没有保存 `lba0_winerror/lba0_message`，`describe()` 只显示了 CHECK_VERIFY 的
+  WinError 5（在线时也是它）。这正是本版要补的诊断缺口。
+
+#### 为什么数据与 scan #7 / 上一轮源码测试差很多
+
+- scan #7（V1.3.0 温柔抢救，无 inline+final）最终坏 19,607,552 B（手动 surgical 找回 331,776 B）；
+  scan #8 坏 1,187,840 B。对齐 scan #7 的 19,607,552 B 旧坏区：
+  - 5,390,336 B 本次被 inline 4K 找回；1,073,152 B 仍坏；13,144,064 B 本次直接 512K 读成功
+    （连 inline 都没触发）；
+  - 本次 inline 找回的 6,938,624 B 中有 1,548,288 B 不在旧坏区；本次坏块有 114,688 B 不在旧坏区；
+- 结论：除了新预设 512K 失败即 inline 4K、不再逃逸（`escaped_bytes=0`）之外，同一位置在不同时刻
+  读取成功/失败本身存在波动（坏页连坐 + 设备状态），所以各次扫描坏块总量不能直接逐字节比较；
+  上一轮源码测试（测试目录 scan #1）在约 8.02–8.04 GB 中止，只有 1.4 MB 左右的 inline 找回且没跑
+  final，也不能与本次完整 scan #8 对比。
+
+#### V1.3.2 修复
+
+1. `readers.HealthCheck` 新增 `drive_letter` / `check_verify_winerror` / `check_verify_message` /
+   `lba0_winerror` / `lba0_message`（默认值兼容旧构造）；`Win32Reader.health_check` 从
+   `winio.check_volume_ready` 透传这些字段；`describe()` 分别打印 CHECK_VERIFY 与 LBA 0 的成败、
+   错误码与原因，并把“盘符已消失”与“盘符仍在但 CHECK_VERIFY 与 LBA 0 均失败（设备 IO 无响应）”
+   区分开；
+2. `winio.check_volume_ready`：原先打开 `GENERIC_READ` 句柄成功就 `break`，从不尝试 `access=0`；
+   现在 `CHECK_VERIFY` 返回 `ERROR_ACCESS_DENIED(5)` 时关闭该句柄并改用 `access=0` 再试一次；
+   若 0 权限句柄成功则 `check_verify_ok=true`；两者都失败则记录最后一次错误；同时把
+   `check_verify_message/lba0_message` 返回给上层；
+3. `scan.confirmed_health_check(reader, timeout_s, control)`：若第一次健康检查是
+   `verified + online=False`，则隔 `OFFLINE_CONFIRM_DELAY_S=0.5s` 复测，最多
+   `OFFLINE_CONFIRM_RETRIES=2` 次（总计 3 次）；等待可被 Ctrl+C 的 `ScanControl.wait` 打断；
+   任一次在线即返回在线；全部仍离线才判离线。`ScanEngine._health_check` 与
+   `SurgicalRunner._check_health` 共用它（`health_checks` 仍按逻辑检查计一次）；
+4. inline 块内失败 4K 的 `_note_failure(... hard_immediate=True)` 改为 `hard_immediate=False`：
+   进入 inline 前 512K 失败已经 `force_check` 确认在线；块内改为连续失败达到 `lost_after`（默认 3）
+   且距上次检查超过 `health_min_interval_s`（默认 5s）才再健康检查；致命错误码仍在 `_read_block`
+   中立即熔断；`inline_surgical_fail_stop`（默认 16）仍然限制块内最坏情况；
+5. 兼容性：CLI 参数/DB schema 不变；`[LOST]`/`DeviceLost` 文案保留“疑似假死”关键字供旧测试/用户
+   检索，新增精确原因；诊断字段均有默认值。
+
+#### 测试
+
+- 新增 `tests/test_v132_health.py` 9 项：
+  - Windows `check_volume_ready`：GENERIC_READ 的 CHECK_VERIFY 被拒(5) 后用 `access=0` 成功；
+    LBA 0 OSError(1117) 的错误码/消息被保留；LBA 0 超时保留 message 且 `lba0_winerror=None`；
+  - `describe()`：盘符仍在 → “盘符仍在/设备 IO 无响应”且无“盘符已消失”；盘符消失→“盘符已消失”；
+    在线 via lba0 → 同时提及 CHECK_VERIFY 失败与 LBA 0 成功；`Win32Reader.health_check` 透传字段；
+  - `ScanEngine._note_failure`：先离线后复测在线 → 返回 `escape`、不抛 `DeviceLost`、`health_online=1`；
+    持续离线 → 3 次检查后抛 `DeviceLost`、`health_offline=1`；异常信息包含“盘符仍在”/“疑似假死”；
+  - inline 节流：1 MiB 合成镜像前 512K 全部 4K 失败（online via lba0）→ `health_calls=1`
+    （仅 512K 失败时确认一次），旧逻辑会对 16 个坏 4K 逐个检查；
+- 同步更新 `tests/test_health_rescan.py` 两处精确 `health_calls` 断言为 `1 + OFFLINE_CONFIRM_RETRIES`；
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 305 tests — OK**（原有 296 + 新增 9）。
+- 说明：本版修复只经过合成/单元测试，**尚未在真实 H: 盘上复测**（真机结果与后续记录见 `PROGRESS.md`）。
 
 ---
 

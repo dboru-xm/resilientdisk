@@ -81,6 +81,33 @@ class ScanControl:
                 pass
 
 
+# V1.3.2：健康检查单次失败可能只是设备刚读完坏 4K 后的短暂不响应。
+# 首次判 offline 后隔 0.5s 复测，最多再测 2 次；全部失败才算真离线。
+OFFLINE_CONFIRM_RETRIES = 2
+OFFLINE_CONFIRM_DELAY_S = 0.5
+
+
+def confirmed_health_check(reader, timeout_s: float, control=None):
+    """读健康检查，并在“已验证离线”时做短退避复测。
+
+    只在第一次结果明确为离线时复测；在线结果立即返回（不多做任何 IO）。
+    暂停等待可通过 ``control`` 被 Ctrl+C 打断。
+    """
+    check = reader.health_check(timeout_s=timeout_s)
+    for _ in range(max(0, int(OFFLINE_CONFIRM_RETRIES))):
+        if not (check.is_verified and check.is_online is False):
+            break
+        if control is not None:
+            if control.stopped:
+                raise ScanStopped()
+            if control.wait(OFFLINE_CONFIRM_DELAY_S):
+                raise ScanStopped()
+        elif OFFLINE_CONFIRM_DELAY_S > 0:
+            time.sleep(OFFLINE_CONFIRM_DELAY_S)
+        check = reader.health_check(timeout_s=timeout_s)
+    return check
+
+
 @dataclass
 class ScanConfig:
     block_size: int = 1 << 20
@@ -634,7 +661,9 @@ class ScanEngine:
         stats["health_checks"] = int(stats.get("health_checks", 0)) + 1
         self._last_health_check_at = time.monotonic()
         try:
-            return self.reader.health_check(timeout_s=self._probe_timeout())
+            return confirmed_health_check(
+                self.reader, timeout_s=self._probe_timeout(), control=self.control
+            )
         except ScanStopped:
             raise
         except Exception as exc:
@@ -712,15 +741,21 @@ class ScanEngine:
         if verified and online is False:
             # 盘符消失，或 CHECK_VERIFY 与 LBA 0 全部失败：真掉盘，熔断。
             stats["health_offline"] = int(stats.get("health_offline", 0)) + 1
+            if check.drive_letter is True:
+                lost_label = "盘符仍在但 IO 探活失败"
+            elif check.drive_letter is False:
+                lost_label = "盘符已消失"
+            else:
+                lost_label = "设备离线"
             self._log_lost(
                 offset, winerror or check.winerror,
-                "健康检查确认设备离线（盘符消失或 LBA 0 不可读）",
+                f"健康检查确认设备离线：{lost_label}",
                 health=check.describe(),
                 failures=streak,
             )
             raise DeviceLost(
                 offset,
-                f"连续 {streak} 次读取失败，卷健康检查确认设备已离线"
+                f"连续 {streak} 次读取失败，卷健康检查确认设备已离线/IO 无响应"
                 f"（{check.describe()}）；疑似假死挂载/设备掉线，"
                 f"已熔断暂停，请拔插设备后执行 resume。",
             )
@@ -1055,8 +1090,12 @@ class ScanEngine:
                 else:
                     # 4K 也失败：先做设备状态检查；离线会抛 DeviceLost（当前 4K
                     # 不落坏块表，续传会重读当前 4K），在线则记为精确 4K 坏块。
+                    # V1.3.2：进入 inline 前刚确认过在线，块内坏 4K 是常态；这里
+                    # 不再对每个坏 4K 立即做健康检查（实测触发 51 次软复位），
+                    # 而是沿用连续失败阈值 + health_min_interval_s 节流；
+                    # 致命错误码仍在 _read_block 内直接熔断。
                     self._note_failure(
-                        pos, result.winerror, stats, deep=False, hard_immediate=True
+                        pos, result.winerror, stats, deep=False, hard_immediate=False
                     )
                     if self.image is not None:
                         self.image.write(pos, None, sub_len)

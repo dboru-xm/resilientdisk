@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from . import eventlog
 from .readers import BlockReader, ReadError
-from .scan import DeviceLost, ScanControl, ScanStopped
+from .scan import DeviceLost, ScanControl, ScanStopped, confirmed_health_check
 from .store import Store
 from .util import human_size
 
@@ -373,7 +373,13 @@ class SurgicalRunner:
         self._last_health_at = now
         stats["health_checks"] = int(stats.get("health_checks", 0)) + 1
         try:
-            check = self.reader.health_check(timeout_s=max(0.5, float(self.config.timeout_s)))
+            check = confirmed_health_check(
+                self.reader,
+                timeout_s=max(0.5, float(self.config.timeout_s)),
+                control=self.control,
+            )
+        except ScanStopped:
+            raise
         except Exception as exc:
             raise DeviceLost(offset, f"卷健康检查异常（偏移 {offset}）：{exc}") from exc
         online = check.is_online

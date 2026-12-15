@@ -776,16 +776,41 @@ def check_volume_ready(path: str, timeout_s: float = 2.0) -> dict:
                 online=False, drive_letter=False,
             )
 
-    handle = None
+    # V1.3.2：实测 GENERIC_READ 句柄的 CHECK_VERIFY 一直返回 ERROR_ACCESS_DENIED(5)，
+    # 旧代码打开成功后立即 break，从不尝试 0 权限句柄，白白丢掉这个独立信号。
+    # 现在 GENERIC_READ 被拒(5) 时换 access=0 再试一次；两者都失败才记录失败。
     open_error: OSError | None = None
-    # 优先用只读权限：有些卷驱动允许 0 权限打开，但拒绝 CHECK_VERIFY。
+    opened_any = False
+    check_verify_ok: bool | None = None
+    check_verify_error: int | None = None
+    check_verify_message = ""
     for access in (GENERIC_READ, 0):
         try:
             handle = open_for_ioctl(path, access=access)
-            break
         except OSError as exc:
             open_error = exc
-    if handle is None:
+            continue
+        opened_any = True
+        try:
+            try:
+                device_io_control(handle, IOCTL_STORAGE_CHECK_VERIFY, None, 0)
+            except OSError as exc:
+                check_verify_ok = False
+                code = int(
+                    getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0
+                ) or None
+                check_verify_error = code
+                check_verify_message = str(exc)
+                if code != ERROR_ACCESS_DENIED or access == 0:
+                    break
+            else:
+                check_verify_ok = True
+                check_verify_error = None
+                check_verify_message = ""
+                break
+        finally:
+            close_handle(handle)
+    if not opened_any:
         code = getattr(open_error, "winerror", None) or getattr(open_error, "errno", None)
         message = str(open_error) if open_error else "无法打开设备"
         # 盘符还在、但句柄打不开：可能是假死挂载，也可能是权限问题；
@@ -794,22 +819,6 @@ def check_volume_ready(path: str, timeout_s: float = 2.0) -> dict:
             False, "open", int(code) if code else None, message,
             online=False, drive_letter=letter_present,
         )
-
-    check_verify_ok: bool | None = None
-    check_verify_error: int | None = None
-    check_verify_message = ""
-    try:
-        try:
-            device_io_control(handle, IOCTL_STORAGE_CHECK_VERIFY, None, 0)
-            check_verify_ok = True
-        except OSError as exc:
-            check_verify_ok = False
-            check_verify_error = int(
-                getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0
-            ) or None
-            check_verify_message = str(exc)
-    finally:
-        close_handle(handle)
 
     # LBA 0 探测：无论 CHECK_VERIFY 结果如何都执行一次（短超时、整扇区）。
     lba0_ok: bool | None = None
@@ -861,6 +870,8 @@ def check_volume_ready(path: str, timeout_s: float = 2.0) -> dict:
         drive_letter=letter_present,
         check_verify_ok=check_verify_ok,
         check_verify_winerror=check_verify_error,
+        check_verify_message=check_verify_message,
         lba0_ok=lba0_ok,
         lba0_winerror=lba0_error,
+        lba0_message=lba0_message,
     )

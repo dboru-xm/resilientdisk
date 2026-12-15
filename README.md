@@ -1,8 +1,8 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.3.1**（在 V1.3.0 的只读体检 / 5 档模式预设 / `resume --latest` / Tkinter GUI 向导之上，
-加入温柔/极慢抢救预设的两段式 4K 回收）
+当前版本：**V1.3.2**（健康检查诊断与判定修复：区分盘符消失与盘符仍在的 IO 无响应、
+CHECK_VERIFY `access=0` 回退、离线短退避复测、inline 块内健康检查节流）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -40,6 +40,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [常见问题](#常见问题)
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
+- [V1.3.2 变更](#v132-变更)
 - [V1.3.1 变更](#v131-变更)
 - [V1.3.0 变更](#v130-变更)
 - [V1.2.0 变更](#v120-变更)
@@ -118,7 +119,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.3.1-win64.zip`，解压到**非源盘**目录
+1. 从 Releases 下载 `resilientdisk-V1.3.2-win64.zip`，解压到**非源盘**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
 3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
@@ -241,11 +242,12 @@ python -m resilientdisk scan --volume E --gentle --block-size 4K --make-image D:
 `--final-surgical` 必须与 `--make-image` 同用；中途掉盘/中断后可直接重跑 `resume <id>`
 （完成扫描后继续残余 4K 队列）或 `surgical <id>`（直接续跑 4K 队列），无 DB schema 变更。
 
-> **极端濒死设备注意**：inline 4K 在 4K 读取失败时会复用原有的健康检查链路
-> （硬错误立即检查；确认设备在线才记为坏块），因此会比旧的单纯 512K 扫描多出健康检查/掉盘判定，
-> 可能更频繁触发重连或软复位尝试；在 H: 实盘中设备最终进入 `pnputil` 返回 50
-> “设备等待系统重启”的状态，需要手动拔插或重启 Windows 才能清除。若设备已极不稳定、
-> 或不想承担额外复位尝试，请用旧命令 `scan --gentle --make-image PATH`
+> **极端濒死设备注意**：inline 4K 在 4K 读取失败时会复用健康检查链路（确认设备在线才记为坏块）。
+> **V1.3.2 已调整**：inline 块内坏 4K 不再每个都强制健康检查，改为 `lost_after` 连续失败阈值 +
+> `health_min_interval_s` 节流；首次判离线后隔 0.5s 复测最多 2 次，全部失败才判离线；日志会分别打印
+> CHECK_VERIFY 与 LBA 0 的错误码/原因，并明确区分“盘符消失”与“盘符仍在但 IO 探活失败”。
+> 极端设备仍可能触发软复位：`pnputil` 返回 50/3010 时需要手动拔插或重启 Windows。
+> 若不想承担额外复位尝试，请用旧命令 `scan --gentle --make-image PATH`
 > （不带 `--inline-surgical --final-surgical`），或等设备恢复后手动 `surgical <id>`。
 > `--final-surgical` 只在首轮扫描与 Pass 2 都完成后才会启动，中途掉盘时不会执行到；
 > 此时先 `resume <id>`（或设备恢复后 `surgical <id>` 续跑 4K 队列）。
@@ -675,6 +677,31 @@ mountvol /R
 
 ---
 
+## V1.3.2 变更
+
+- **背景（真实 H: scan #8）**：整盘 31,004,295,168 B 在 414.23s 内完成，`final 4K` 跑完 19/19 任务
+  确认残余坏块 1,187,840 B（inline 找回 6,938,624 B）；但日志 51 次 `[LOST]`，全部发生在 inline
+  块内部，且 System 日志无 USB 断开事件。核对发现：所有 `[LOST]` 的 health 都是
+  `check_verify WinError 5`、没有一次“盘符已消失”；在线时 CHECK_VERIFY 也一直失败（靠 LBA 0 读成功
+  才算在线），仅单次 LBA 0 探测失败就被判离线 → `pnputil` 软复位 → 第 1 次探测就绪；
+- **健康检查诊断补齐**：`HealthCheck` 新增并记录 `drive_letter`、`check_verify_winerror`、
+  `check_verify_message`、`lba0_winerror`、`lba0_message`；`describe()` 分别输出两次探测的成败/错误码/
+  原因，不再把“盘符仍在但 IO 探活失败”笼统写成“盘符消失或 LBA 0 不可读”；
+- **CHECK_VERIFY `access=0` 回退**：`GENERIC_READ` 句柄的 `CHECK_VERIFY` 返回 `ERROR_ACCESS_DENIED(5)`
+  时，改用 `access=0` 的句柄再试一次 CHECK_VERIFY（此前打开成功就 break，从不尝试 0 权限句柄）；
+- **离线短退避复测**：首次 `verified + online=False` 后，隔 `OFFLINE_CONFIRM_DELAY_S=0.5s` 复测最多
+  `OFFLINE_CONFIRM_RETRIES=2` 次（Ctrl+C 可打断），全部失败才判离线；ScanEngine 与 SurgicalRunner
+  共用 `confirmed_health_check`，瞬时探活失败不再直接触发软复位；
+- **inline 健康检查节流**：inline 块内失败的 4K 不再 `hard_immediate=True` 每个坏块都强检，
+  改为 `lost_after` 连续失败阈值 + `health_min_interval_s` 节流（致命错误码仍在 `_read_block`
+  中立即熔断），避免“每个坏 4K → 健康检查 → 软复位 → 重读同一块”的风暴；
+- **兼容性**：无 CLI 参数变化、无 DB schema 变更；`[LOST]`/异常文案保留“疑似假死”关键字，
+  新增更精确的中文原因；`HealthCheck` 新字段都有默认值，旧测试/旧调用不受影响；
+- **测试与版本**：新增 `tests/test_v132_health.py` 9 项（access=0 回退、LBA0 错误/超时诊断、
+  describe 区分盘符与 IO、Win32Reader 透传、瞬时离线复测恢复、持续离线复测后熔断、inline
+  不再每坏 4K 强检），全量 **305 项通过**；版本 1.3.2（`FileVersion 1.3.2.0`），新增 tag `v1.3.2`；
+  版本标签流程归档到 `docs/RELEASE_WORKFLOW.md`。
+
 ## V1.3.1 变更
 
 - **抢救预设两段式 4K 回收**：GUI 的“温柔抢救”预设自动启用 `--inline-surgical`
@@ -800,7 +827,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（296 项）
+# 全量测试（305 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -808,14 +835,16 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.3.1-win64.zip
-Get-FileHash dist\resilientdisk-V1.3.1-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.3.2-win64.zip
+Get-FileHash dist\resilientdisk-V1.3.2-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在
   [`docs/DEVLOG.md`](docs/DEVLOG.md)；
 - 构建参数固定为 `--onedir --noupx --version-file version_info.txt`，
   避免单文件自解压与压缩壳带来的杀软误报。
+- 版本标签规则见 [`docs/RELEASE_WORKFLOW.md`](docs/RELEASE_WORKFLOW.md)：每个交付包一个新 tag 并立即
+  推送；已推远端 tag 只读；小版本“合并”只做 Release 说明/展示层。
 
 ---
 

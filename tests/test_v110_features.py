@@ -156,12 +156,12 @@ class TestReadmeBestPractices(unittest.TestCase):
 
 
 class TestVersion(unittest.TestCase):
-    def test_version_is_1_3_1(self):
-        self.assertEqual(__version__, "1.3.1")
-        self.assertIn('version = "1.3.1"', (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    def test_version_is_1_3_2(self):
+        self.assertEqual(__version__, "1.3.2")
+        self.assertIn('version = "1.3.2"', (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         version_info = (PROJECT_ROOT / "version_info.txt").read_text(encoding="utf-8")
-        self.assertIn("filevers=(1, 3, 1, 0)", version_info)
-        self.assertIn("ProductVersion', '1.3.1.0'", version_info)
+        self.assertIn("filevers=(1, 3, 2, 0)", version_info)
+        self.assertIn("ProductVersion', '1.3.2.0'", version_info)
 
 
 if __name__ == "__main__":

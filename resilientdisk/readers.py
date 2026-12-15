@@ -46,6 +46,13 @@ class HealthCheck:
     verified: bool = False
     check_verify_ok: bool | None = None
     lba0_ok: bool | None = None
+    # V1.3.2：诊断字段。之前只有 ok 布尔值，日志里永远只看到 CHECK_VERIFY 的
+    # WinError 5，无法知道 LBA 0 探测到底超时还是返回了哪个错误。
+    drive_letter: bool | None = None
+    check_verify_winerror: int | None = None
+    check_verify_message: str = ""
+    lba0_winerror: int | None = None
+    lba0_message: str = ""
 
     @property
     def is_verified(self) -> bool:
@@ -69,13 +76,36 @@ class HealthCheck:
         else:
             code = f"WinError {self.winerror}" if self.winerror else "无错误码"
             text = f"失败（{self.method}，{code}）"
-            if self.message:
-                text += f"：{self.message}"
+        details: list[str] = []
+        for label, status, winerror, message in (
+            ("CHECK_VERIFY", self.check_verify_ok, self.check_verify_winerror, self.check_verify_message),
+            ("LBA 0", self.lba0_ok, self.lba0_winerror, self.lba0_message),
+        ):
+            if status is None:
+                continue
+            if status:
+                details.append(f"{label} 成功")
+            else:
+                detail = f"{label} 失败"
+                if winerror is not None:
+                    detail += f"（WinError {winerror}）"
+                if message:
+                    detail += f"：{message}"
+                details.append(detail)
+        if details:
+            text += "；" + "；".join(details)
+        elif not self.ok and self.message:
+            text += f"：{self.message}"
         online = self.is_online
         if online is True:
             text += "；设备在线"
         elif online is False:
-            text += "；设备不在线（盘符消失/LBA 0 不可读）"
+            if self.drive_letter is False:
+                text += "；盘符已消失（设备不在线）"
+            elif self.drive_letter is True:
+                text += "；盘符仍在，但 CHECK_VERIFY 与 LBA 0 均失败（设备 IO 无响应）"
+            else:
+                text += "；设备不在线（盘符消失或 LBA 0 不可读）"
         elif not self.is_verified:
             text += "；未做真实探测"
         return text
@@ -308,6 +338,11 @@ class Win32Reader(BlockReader):
             verified=bool(result.get("verified", True)),
             check_verify_ok=result.get("check_verify_ok"),
             lba0_ok=result.get("lba0_ok"),
+            drive_letter=result.get("drive_letter"),
+            check_verify_winerror=result.get("check_verify_winerror"),
+            check_verify_message=str(result.get("check_verify_message") or ""),
+            lba0_winerror=result.get("lba0_winerror"),
+            lba0_message=str(result.get("lba0_message") or ""),
         )
 
     def close(self) -> None:

@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
-> 更新时间：2026-12-14
-> 版本：**V1.2.0**
+> 更新时间：2026-12-15
+> 版本：**V1.3.0**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -10,10 +10,10 @@
 > 安全模式 `mountvol /R`。V1.1.1 基于真实濒死录音笔 scan #2 上 `surgical` 4K
 > 定点回扫成功（找回 39.5 MB）后的体验/报告口径修补：续传进度区分累计与本次、
 > 主动冷却、`--offset-start/--offset-end/--file` 过滤、报告“深度找回合计”。
-> V1.2.0 为系列收官版：新增扫描内 `--inline-surgical` 4K 自动降级、`verify`
-> 镜像完整性自检、报告三类找回统计口径；**269 项测试通过**，onedir 包与
-> Release zip 已重新构建。本版本整合 V1.1.0 / V1.1.1 / V1.2.0 全部改动，
-> 从 V1.0.1 可直接升级；远程标签只新增 `v1.2.0`，不补打 `v1.1.x`。
+> V1.2.0 为抢救/镜像功能收官版：新增扫描内 `--inline-surgical` 4K 自动降级、`verify`
+> 镜像完整性自检、报告三类找回统计口径（历史记录见下方）。V1.3.0 在不破坏现有 CLI、
+> 参数与 DB schema 的前提下，新增 `check` 只读体检、5 档模式预设（CLI/GUI 共用）、
+> `resume` 无参/`--latest`、默认 Tkinter GUI 向导；**289 项测试通过**，仅新增 `v1.3.0` tag。
 
 ## 一、状态总览
 
@@ -44,9 +44,185 @@
 | **V1.2.0**：`verify` 子命令（SHA-256 / 元数据 / 先坏后好 4K 非零 / `verify_json`，不碰设备） | ✅ 完成 |
 | **V1.2.0**：报告三类找回统计口径（补扫 / 定点 / 内联，合计三者之和，HTML 卡片/统计口径） | ✅ 完成 |
 | **V1.2.0**：README / DEVLOG 3.15 / RELEASE_NOTES_V1.2.0 / 版本 1.2.0 / 重新打包 | ✅ 完成 |
-| 自动化测试 | ✅ **269 项通过** |
+| **V1.3.0**：`check` 只读体检（三档结论 / 简化 MD+JSON / Top 5 / `--quick` / 镜像透传） | ✅ 完成 |
+| **V1.3.0**：5 档模式预设（CLI/GUI 共用 `presets.py`，`scan --conservative` / `--no-image`） | ✅ 完成 |
+| **V1.3.0**：`resume` 无参列出未完成并交互选择、`resume --latest`、旧 DB/旧 `<id>` 兼容 | ✅ 完成 |
+| **V1.3.0**：Tkinter GUI 默认入口 / 文本向导保留 `wizard` / 无 tkinter 回退 / 打包含 tkinter | ✅ 完成 |
+| **V1.3.0**：README / DEVLOG 3.16 / RELEASE_NOTES_V1.3.0 / 版本 1.3.0 / PROGRESS | ✅ 完成 |
+| 自动化测试 | ✅ **289 项通过**（269 + 新增 20） |
 | Gitee 推送 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零、V1.3.0 更新（2026-12-15）
+
+### 1. 背景与目标
+
+V1.2.0 功能完整，但普通用户门槛高：要自己拼扫描参数、没有“体检”入口、恢复必须记
+`scan_id`、开始前不能勾选同时建镜像。V1.3.0 只补交互引导/模式预设/体检/恢复易用性，
+**完全不破坏现有 CLI、参数、DB schema**；不改 V1.1.0 三态健康判定、强制逃逸、盘符纠正；
+不改 `surgical` / `verify`；仍只读源设备、不联网、不常驻。
+
+### 2. 任务 1：模式预设（`resilientdisk/presets.py` 新增）
+
+CLI 与 GUI 共用唯一参数源 `ModePreset`：
+
+| key | 标签 | 等价参数 | 块 | 超时 | 慢块阈值 | 冷却 | 镜像默认 |
+|---|---|---|---:|---:|---:|---:|---|
+| quick-check | 快速体检 | `check --quick` | 1M | 10s | 500ms | 0 | 否 |
+| standard-check | 标准体检 | `check` | 512K | 10s | 1000ms | 0 | 否 |
+| conservative-scan | 保守扫描 | `scan --conservative` | 64K | 10s | 1500ms | 1s | 可选（默认否） |
+| gentle-rescue | 温柔抢救 | `scan --gentle --make-image` | 512K | 3s | 1500ms | 1.5s | 是 |
+| very-slow-rescue | 极慢抢救（4K 起步） | `scan --gentle --block-size 4K --make-image` | 4K | 3s | 1500ms | 1.5s | 是 |
+
+- `cli._scan_config` 在 `--conservative` 时读取 `CONSERVATIVE_SCAN` 数值；`cli._check_config`
+  读取快速/标准体检预设；显式 `--block-size / --timeout / --slow-ms / --cooldown / --retries`
+  可覆盖。未指定预设的旧 `scan` 默认不变。
+- `scan --conservative` 新增；`scan --create-image` 作为 `--make-image` 别名；`scan --no-image`
+  与 `--make-image` 同给时在 `cmd_scan` 入口取消镜像（`--no-image` 生效，不写 `.img`）。
+- 体检默认不建镜像，`--create-image PATH`（别名 `--make-image`）透传到原 `ImageWriter`。
+
+### 3. 任务 2：只读体检 `check`（`resilientdisk/check.py` 新增）
+
+- CLI：`resilientdisk check <盘符>`（`_normalize_drive_arg` 接受 E / E: / E:\），`--quick`，
+  `--create-image/--make-image`，覆盖参数 `--block-size/--timeout/--slow-ms/--cooldown/--retries`，
+  `--max-bytes/--no-fs/--yes/--output-dir/--no-open/--allow-large/--overwrite-image`；
+  另支持 `--image PATH` 用于离线/合成镜像体检（与盘符二选一，测试/冒烟）。
+- `_check_config` 固定 `rescan_enabled=False`、`inline_surgical=False`、`gentle=False`、
+  `skip_bad_files=False`、`retries=0`、`cooldown=0`；`cmd_check` 复用 `cmd_scan`
+  的只读单遍引擎、掉盘处理与文件映射（内部 config override），**不运行 Pass 2 / inline / surgical**。
+- 默认报告目录 `ResilientDisk_Reports/check_<时间戳>/`（`_new_report_dir(prefix="check")`）；
+  只写 `check-<scan_id>-report.md` 与 `.json`，不写 `report.html`/CSV/完整 scan 报告。
+  数据库记录 `config_json.mode="check"` / `check_preset`；被 `resume` 续传后仍按体检导出简化报告。
+- 三档判定（`calculate_rates` 分母 = 已检查字节 = 健康+慢+坏；`classify_check`）：
+  - `健康`：无坏块且慢块率 < 0.1%；
+  - `注意`：无坏块且 0.1% <= 慢块率 <= 1%（含边界）；
+  - `建议尽快备份`：有坏块，或慢块率 > 1%；
+  - 报告含健康率/慢块率/坏块率（小数 + 百分数）、阈值、Top 5 受影响文件（坏块+慢块按文件
+    Runlist 求交，受影响字节降序）、下一步建议（继续使用 / 先备份再换盘 / 用温柔抢救做镜像）、
+    检查是否完整与边界说明；零已检查字节返回“无法判断”。
+- Top 5 以 `files` 表 Runlist × cluster_size 计算，不使用推断数据；`--no-fs` / 无文件映射时为空。
+
+### 4. 任务 3：`resume` 无参数与 `--latest`
+
+- `store.list_unfinished_scans(limit=100)` / `latest_unfinished_scan()`：只查询 status
+  IN (`running`,`paused`,`device_lost`)，按 `COALESCE(NULLIF(updated_at,''),started_at) DESC, id DESC`；
+  `done` 与 `aborted` 不列出/不被 `--latest` 选中。
+- CLI `resume` 的 `scan_id` 改为 `nargs="?"`（默认 None），新增 `--latest`；无参数：
+  打印未完成表格（序号/scan_id/目标盘/文件系统/状态/进度/最后活动时间/已建镜像）并交互选序号；
+  `_can_prompt()` 非 TTY 返回 2 并提示 `resume <id>` / `--latest`；无未完成返回 0。
+- `resume --latest` 选中后直接进入原 `cmd_resume` 全部逻辑（断点/镜像续写/盘符纠正/报告）；
+  `<id>` 与 `--latest` 同给返回 2；原 `resume <id>` 行为与返回码不变。
+- 无 DB schema 变更；旧库旧记录直接可用。
+
+### 5. 任务 4：Tkinter GUI 向导默认入口（`resilientdisk/gui.py` 新增）
+
+- `cli.cmd_gui()`：探测 tkinter 并 `gui.run_gui()`；ImportError/OSError/Tk 不可用自动回退
+  `cmd_wizard()`；`main([])` 改为 `cmd_gui()`；新增 `wizard` 子命令显式保留原文本向导。
+- GUI（朴素 Tkinter，不美化）：设备下拉框（`winio.list_volumes()` 所有有容量卷，盘符+FS+容量+标签）；
+  模式单选 5 档（默认标准体检）；“同时创建磁盘镜像”复选框：体检/保守默认可选，抢救默认勾选
+  且禁用取消（`effective_create_image` 逻辑层也强制 True）；镜像路径输入框（勾选后可用，
+  默认 `ResilientDisk_Images/rescue_<时间戳>.img`，校验不写源盘）；
+  底部 开始 / 恢复上次（`resume --latest`）/ 高级参数（折叠面板，显示预设摘要与等价 CLI）/ 退出。
+- 运行时 worker 线程调用原 `cli.main(argv)`，主线程 `root.after` 轮询队列显示简易进度窗口
+  （不确定进度条，不伪装百分比）；完成后 code 0 自动 `os.startfile(report_dir)` 打开目录；
+  退出码 130/3/2 显示说明；运行中禁止重复开始/恢复/退出。
+- 纯逻辑层（`default_image_path` / `effective_create_image` / `validate_image_path` /
+  `job_argv_for`）顶层不导入 tkinter，可无窗口单测；已用真实 Tk 构建烟雾验证模式/复选框状态。
+- `build_exe.bat` 去掉 `--exclude-module tkinter`，保持 `--onedir --noupx --version-file`、
+  无新增第三方依赖；PyInstaller 打包包含 tkinter/Tcl/Tk。
+
+### 6. 任务 5：文档与版本
+
+- `README.md`：顶部“两类用法”对照（体检：日常/二手验货/U盘弹扫描修复；抢救：已掉盘）；
+  新增 GUI、模式预设表、只读体检、**“U 盘弹‘是否扫描修复’时怎么办”**（别急着 chkdsk /f，
+  用 `check E:` 只读扫，三档含义）、resume 无参/--latest、输出目录、参数表、V1.3.0 变更；
+- `docs/DEVLOG.md`：版本历史/完成范围同步，新增 **3.16 节**（为什么加 check、三档阈值判定、
+  预设共享、resume 无参、GUI 定位：默认入口 GUI + 文本向导 `wizard` + CLI 全保留）；
+- 新增 `docs/RELEASE_NOTES_V1.3.0.md`：体检 vs 抢救、check/resume/预设/GUI、兼容性、验证、发布包；
+- 版本：`resilientdisk.__version__ = "1.3.0"`、`pyproject.toml`、`version_info.txt`
+  `(1, 3, 0, 0)` / `1.3.0.0`；同步更新 `AGENTS.md`、本 `PROGRESS.md`。
+
+### 7. 任务 6：测试（新增 `tests/test_v130_features.py`，20 项）
+
+- 预设表/保守扫描/极慢抢救 + `--no-image` 不建镜像；
+- 标准/快速体检参数（rescan/inline 固定关闭、无黑名单）、三档阈值（健康、0.1% 与 1% 边界、
+  坏块、慢块率 >1%）；
+- 体检报告健康率/慢块率/坏块率/Top 5/Markdown+JSON、只产 `check-*` 两份报告；
+- 体检 CLI 端到端：`--create-image` 透传写入镜像、快速体检默认 `check_<时间戳>` 目录；
+- resume：Store 按活动时间列出/取最近（忽略 done/aborted）、无参非 TTY 列表明细并报错、
+  TTY 选序号续传（旧 `resume <id>` 路径通过）、`--latest` 忽略更新的 done 选最近未完成、
+  `<id> + --latest` 冲突返回 2；
+- GUI 逻辑：5 档模式→真实 CLI 参数（抢救强制镜像、极慢带4K、体检勾选 `--create-image`）、
+  抢救默认勾且不可取消、默认镜像路径、源盘校验、默认入口 GUI、无 tkinter 回退、`wizard` 子命令；
+- 原有冲突测试同步：`test_v110_features` 版本断言→1.3.0、`test_wizard` 无参数入口断言→cmd_gui；
+  其他 V1.2.0 测试保持通过。
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 289 tests — OK**。
+
+### 8. 构建产物（V1.3.0）
+
+| 项目 | 结果 |
+|---|---|
+| 构建命令 | `build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`，含 tkinter） |
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,301,745 字节** |
+| 目录 | `dist\resilientdisk\`，**27,791,961 字节**（953 个文件；含 Tk/Tcl 运行时与 `fix_drive_letter.bat`） |
+| 版本资源 | `FileVersion=1.3.0.0`、`ProductVersion=1.3.0.0`、Company/Product=ResilientDisk |
+| 发布包 | `dist\resilientdisk-V1.3.0-win64.zip`，**11,969,200 字节**（953 个文件 + 1 个目录条目） |
+| SHA256 | `5403A84FCBE11FC859D4E2D6394923F804C88E909D36596251EFC17F74415DAF` |
+| exe SHA256 | `FE1C799072A97F8EBF9A973FDDD8DA81503DB230E1C1467DC36601D1982FDE4D` |
+
+> 冻结版冒烟（日志/数据重定向到 `tests\.tmp\v130_frozen`，`dist\resilientdisk` 不含 logs）：
+> `resilientdisk.exe --version` → `ResilientDisk 1.3.0`；`check --help` 含 `--quick`、
+> `--create-image/--make-image` 及覆盖参数；`resume --help` 的 `scan_id` 可选且含 `--latest`；
+> `scan --help` 含 `--conservative / --no-image / --create-image`；冻结版 2 MiB 合成镜像
+> `check --image ... --no-fs --max-bytes 1M --quick --create-image ...` 退出码 0，
+> 报告目录仅 `check-1-report.md/.json`、结论健康、mode=quick-check、镜像 2 MiB 且前 1 MiB
+> 与源一致；DB 中 block=1M / timeout=10 / slow=500 / cooldown=0 / rescan=false / inline=false。
+> `_internal` 含 `_tkinter.pyd`、`tk86t.dll`、`tcl86t.dll`、`tcl8` 数据；
+> 冻结版无参数启动后实际出现可见窗口 `ResilientDisk 向导` 且主循环存活（冒烟后终止进程）；
+> 解压 zip 后 953 个文件、`fix_drive_letter.bat` 与 exe 同级、无 logs、包内 README 为 V1.3.0，
+> 解压版 `--version` 显示 1.3.0、`check --help` 退出码 0。
+
+### 9. 提交与发布
+
+- 仅新增 annotated tag `v1.3.0`，不动 `v1.0.0 / v1.0.1 / v1.2.0`；提交/推送/Gitee 上传 zip/
+  GitHub Release 命令见下方“V1.3.0 发布命令”。
+- 本环境不联网；Gitee 推送与 GitHub Release 需用户在有凭据/网络环境执行。
+
+### 10. 已知限制 / 下一步
+
+1. 体检是单遍只读分诊，坏区边界受块粒度/逃逸保守估计影响，不替代抢救后的完整扫描或 surgical；
+2. 体检未执行 Pass 2/inline surgical/surgical 是设计约束；`--max-bytes` 抽样会标注未完整完成；
+3. GUI 是朴素向导不是完整桌面数据分析器；详细可视化仍看离线 HTML；真实 Tk 窗口冒烟用模拟卷，
+   真实设备仍需管理员权限与人工验证；
+4. 无新增 DB schema，旧库兼容；`running` 未完成扫描包含上次崩溃遗留记录，`--latest` 可能选中它，
+   界面/命令会显示 scan_id 与最后活动时间供确认；
+5. 阶段三（覆盖分析、USN 时间线、可信度评分、三维视图）仍未开始。
+
+### V1.3.0 发布命令（用户执行）
+
+```powershell
+cd "D:\ResilientDisk"
+git status --short
+git add -A
+git commit -m "release: V1.3.0 - read-only check, shared mode presets, resume latest, Tkinter wizard"
+git tag -a v1.3.0 -m "ResilientDisk V1.3.0"
+git push origin master
+git push origin v1.3.0
+```
+
+Gitee 上传 zip 步骤见 README/PROGRESS 对应说明；GitHub Release 用 `tools\create_github_release.py`：
+
+```powershell
+$env:GITHUB_TOKEN = "ghp_xxx"
+python tools\create_github_release.py --repo <owner>/resilientdisk --check
+python tools\create_github_release.py `
+  --repo <owner>/resilientdisk --tag v1.3.0 `
+  --name "ResilientDisk V1.3.0" `
+  --body-file docs\RELEASE_NOTES_V1.3.0.md `
+  --asset dist\resilientdisk-V1.3.0-win64.zip
+```
+
+---
 
 ## 零、V1.2.0 更新（2026-12-14）
 

@@ -51,7 +51,6 @@ echo [4/5] Running PyInstaller (onedir, no UPX, version resource) ...
     --workpath "build\pyi" ^
     --specpath "build" ^
     --collect-submodules resilientdisk ^
-    --exclude-module tkinter ^
     --exclude-module unittest ^
     --exclude-module pydoc ^
     run_resilientdisk.py

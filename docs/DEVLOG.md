@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.2.0**（2026-12-14）。
+> 当前版本：**V1.3.0**（2026-12-15）。
 
 ---
 
@@ -33,6 +33,9 @@
 | 文件系统 | exFAT 长文件名（V1.0） | ✅ 按 UTF-16 **字符数**截断 |
 | 防呆 | 大容量 / 镜像空间（V1.0.1） | ✅ >128 GB 警告；空间不足直接拒绝 |
 | 可观测性 | 结构化运行日志 | ✅ `logs/resilientdisk_*.log`，只记状态跃迁/关键异常 |
+| 体检（V1.3.0） | 日常只读健康检查 | ✅ `resilientdisk check`：单遍只读、不跑 Pass 2/inline/surgical，三档结论 + Top 5 受影响文件 + 建议 |
+| 交互引导（V1.3.0） | 5 档模式预设 + 默认 GUI | ✅ `presets.py` CLI/GUI 共用；Tkinter GUI 默认入口，无 tkinter 回退原文本向导 `wizard` |
+| 续传易用（V1.3.0） | 不用记 scan_id | ✅ `resume` 无参数列出未完成扫描并交互选择；`resume --latest`；旧 `resume <id>` 不变 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -42,6 +45,11 @@
 
 ### 1.2 版本历史
 
+- **V1.3.0（2026-12-15）**：体检 vs 抢救双模式。新增只读体检 `check`（`--quick`、
+  `--create-image`/`--make-image`），简化报告写入 `ResilientDisk_Reports/check_<时间戳>/`；
+  新增 5 档模式预设（`presets.py`，CLI/GUI 共用；`scan --conservative`、`scan --no-image`）；
+  `resume` 无参数交互选择未完成扫描、`resume --latest`；默认入口改为 Tkinter GUI 向导，
+  原文本向导保留为 `wizard`；CLI/DB 全兼容，新增 20 项测试，总计 **289** 项。
 - **V1.2.0（2026-12-14）**：系列收官版，整合 V1.1.0 / V1.1.1 / V1.2.0。
   新增 `scan --inline-surgical`（默认关闭）：512K 失败且设备在线时仅当前块临时降级
   4K，支持 max-bytes / fail-stop / 连续 N 块逃逸 / 块内断点续传 / 主动冷却；
@@ -524,6 +532,112 @@ bad 的区间）均匀选最多 `--sample-count`（默认 32）个 4K 区间，�
 
 ---
 
+### 3.16 体检入口、三档阈值与默认 GUI（V1.3.0）
+
+#### 为什么加 check：把“体检”从“抢救”里拆出来
+
+V1.2.0 功能完整，但入口只面向已经掉盘的抢救场景：普通用户要自己拼 `scan --block-size /
+--timeout / --slow-ms / --cooldown`，没有“先看看盘健不健康”的轻入口；恢复进度必须记得
+`scan_id`；开始前也无法勾选“同时创建镜像”。这会带来两个问题：
+
+1. U 盘弹“是否扫描修复”时，用户容易直接点 `chkdsk /f`（会写盘）或直接做全盘镜像，
+   其实大部分情况只需要**只读、一次、快速**地看健康率；
+2. 工具被写窄成“只救已经快死的盘”，日常检查、二手验货、拷贝偶发变慢的用户不敢用。
+
+V1.3.0 把入口分成两类，但底层仍是同一个只读 `ScanEngine`：
+
+| | 体检 `check` | 抢救 `scan --gentle --make-image` |
+|---|---|---|
+| 目标 | 判断健康度、给下一步建议 | 尽量把原始字节按位置保留为镜像 |
+| 轮次 | 只读扫一遍；固定 `rescan_enabled=False`、`inline_surgical=False`，不调用 `surgical` | 可配置 Pass 2 / inline surgical 等 |
+| 文件跳过 | 不使用历史坏块黑名单（`skip_bad_files=False`），按完整目标给出比例 | 可按黑名单跳过 |
+| 慢块阈值 | 标准 1000ms / 快速 500ms | 1500ms |
+| 输出 | 简化 `check-<id>-report.md/.json`，不是完整 scan 报告 | 完整 HTML/JSON/CSV/MD |
+| 镜像 | 默认不建；`--create-image PATH`（别名 `--make-image`）可同时建 | GUI 抢救模式默认且不可取消；CLI 显式 `--make-image` |
+
+`check` 的实现刻意复用只读扫描、掉盘熔断、文件映射和数据库记录，但不导出完整 scan 报告；
+`cmd_check` 把体检选项转换为 scan 内部参数，并把体检专用 `ScanConfig` 以内部 override 传入，
+不复制一份扫描引擎。体检扫描完成/中断后仍可被 `resume`；中断的体检续传完成后仍导出简化报告。
+
+#### 三档结论的阈值判定
+
+比例分母统一为**已检查字节** = 健康字节 + 慢块字节 + 坏块字节（`resilientdisk/check.py`
+的 `calculate_rates()`）：健康率 + 慢块率 + 坏块率 = 100%。这样在 `--max-bytes` 抽样或
+中途未完成时不会把未扫区域误算成健康；报告同时打印已检查字节数，未完整完成会显式提示
+“结论仅供参考”。`classify_check()` 先判坏块/高慢块率，再判边界：
+
+```text
+有坏块，或慢块率 > 1%                    -> 建议尽快备份
+否则 慢块率 >= 0.1% 且 <= 1%（含边界）   -> 注意
+否则（无坏块且慢块率 < 0.1%）            -> 健康
+```
+
+- **健康**：无坏块且慢块率 `< 0.1%`。极少量慢块（例如 0.05%）仍归健康，符合明确阈值；
+- **注意**：无坏块且慢块率在 `[0.1%, 1%]`（0.1% 与 1% 边界都算注意）。慢块仍可读，
+  但说明主控/介质可能已经开始吃力；建议先备份再考虑换盘；
+- **建议尽快备份**：只要有一个坏块，或慢块率 `> 1%`（即使没有坏块）。坏块是实际读不出，
+  高慢块率是“现在还能读但已大量超时”；两者都应立即停止写源设备、备份并换盘。
+
+`check` 固定 `retries=0`、`cooldown=0`、`rescan_enabled=False`、`inline_surgical=False`；
+块大小/超时/慢块阈值来自 `presets.py` 的标准/快速体检预设，也可显式覆盖。体检查询的
+`bad_blocks` 是单遍读取结果（含逃逸区间保守估计），不会跑第二轮把它细化；因此体检结论偏保守，
+适合分诊，不能替代抢救后的完整扫描或 `surgical` 精读。
+
+简化报告 `build_check_report()` 字段：`report_type=check`、`mode`、`conclusion`、`rates`
+（小数与 `_percent` 两套）、`thresholds`、`top_files`（按坏块+慢块命中字节降序取 5）、
+`next_step`（继续使用 / 先备份再换盘 / 用温柔抢救做镜像）和边界说明。Top 5 的坏块、慢块
+分别用文件 Runlist（簇号×簇大小）与 `IntervalSet` 求交；不使用推断的时间线/覆盖数据。
+
+#### 模式预设：CLI 与 GUI 只有一个参数源
+
+`resilientdisk/presets.py` 用不可变 `ModePreset` 定义 5 档：
+
+| key | 标签 | 命令/关键参数 | block | timeout | slow_ms | cooldown | 镜像 |
+|---|---|---|---:|---:|---:|---:|---|
+| `quick-check` | 快速体检 | `check --quick` | 1M | 10s | 500 | 0 | 否（可勾） |
+| `standard-check` | 标准体检 | `check` | 512K | 10s | 1000 | 0 | 否（可勾） |
+| `conservative-scan` | 保守扫描 | `scan --conservative` | 64K | 10s | 1500 | 1 | 可选（默认否） |
+| `gentle-rescue` | 温柔抢救 | `scan --gentle --make-image` | 512K | 3s | 1500 | 1.5 | 是 |
+| `very-slow-rescue` | 极慢抢救（4K 起步） | `scan --gentle --block-size 4K --make-image` | 4K | 3s | 1500 | 1.5 | 是 |
+
+CLI 的 `_check_config()` / `_scan_config()` 直接读取这份预设的数值（不再在 CLI、GUI 各写一份），
+GUI 的 `job_argv_for()` 也只根据预生成原 CLI 参数；真实执行仍调用 `cli.main()`。
+`scan --conservative` 是新增的参数组，未指定它的旧命令保持原默认；显式参数覆盖预设默认。
+`scan --no-image` 与 `--make-image` 同给时优先取消镜像写入。`check` 默认不建镜像，
+`--create-image PATH` 及别名 `--make-image` 透传到原镜像写入路径。
+
+#### resume：从“记 ID”改为“列未完成/续最近”
+
+- `Store.list_unfinished_scans()`：查询 `status IN ('running','paused','device_lost')`，
+  按 `COALESCE(NULLIF(updated_at,''), started_at) DESC, id DESC` 排序；不新增列/表，旧库直接可用；
+- `Store.latest_unfinished_scan()`：同条件取第一条，自动排除 `done` 与 `aborted`；
+- `resume` 无参数：TTY 下打印表格（序号、scan_id、目标盘、文件系统、状态、进度、最后活动时间、
+  是否已建镜像），读序号选择；非 TTY（`sys.stdin.isatty()` 假）返回 2，并提示 `resume <id>` / `--latest`；
+- `resume --latest`：直接选中最近活动的未完成扫描后进入原 `cmd_resume` 逻辑（断点、镜像续写、
+  盘符纠正、check 的简化报告导出均复用）；`resume <id>` 行为不变；`<id>` 与 `--latest` 同给返回 2。
+
+#### GUI 定位：默认入口，但不是另一套实现
+
+V1.3.0 起无参数 `resilientdisk` / 双击 `resilientdisk.exe` 默认进入 Tkinter GUI；
+`resilientdisk wizard` 保留原文本向导，无 tkinter（或 Tk 初始化失败）时默认入口自动回退文本向导。
+GUI 是朴素的（不美化、不联网、不常驻、不写源设备）：
+
+1. 设备下拉框：`winio.list_volumes()` 的所有有容量卷（盘符+文件系统+容量+标签）；
+2. 5 档模式单选：预设来自 `presets.py`，默认标准体检；
+3. “同时创建磁盘镜像”：体检/保守扫描默认可选；抢救模式默认勾选且禁用取消（`image_locked`，
+   逻辑层 `effective_create_image()` 即使在调用方传 False 时也强制 True）；
+4. 镜像路径：默认 `ResilientDisk_Images/rescue_<时间戳>.img`，未勾选时禁用输入框；
+   校验非空且不在源盘；
+5. 底部按钮：开始 / 恢复上次（`resume --latest`）/ 高级参数（折叠面板，显示当前预设摘要与等价 CLI）/
+   退出；运行时禁用开始/恢复，简易进度窗口是不确定的运行指示，不伪装百分比；完成后自动打开报告目录；
+6. 执行方式：worker 线程调用原 `cli.main(argv)`，主线程 `after()` 轮询队列更新窗口；
+   不复制扫描逻辑，不引入依赖。打包去掉原先的 `--exclude-module tkinter`，仍 `--onedir --noupx`。
+
+**兼容性边界**：`surgical`/`verify` 未改；V1.1.0 三态健康判定、强制逃逸、盘符纠正未改；
+`scan`/`resume` 原有参数与默认行为保留（仅新增可选参数/子命令）；DB schema 无新增列或表。
+
+---
+
 ## 四、运行日志
 
 面向“把日志直接贴给 AI 定位 Bug”设计，**极度克制**：
@@ -582,6 +696,10 @@ bad 的区间）均匀选最多 `--sample-count`（默认 32）个 4K 区间，�
     scan-<id>-report.json          完整 JSON
     scan-<id>-*.csv                坏块 / 聚类 / 文件
     scan-<id>-report.md            Markdown
+
+  check_<时间戳>\                   V1.3.0 体检（单遍只读）
+    check-<id>-report.md           简化体检报告（三档结论 / Top 5 / 下一步）
+    check-<id>-report.json         简化体检 JSON
 
 <exe 所在目录>\logs\               结构化运行日志（源码运行：当前目录\logs\）
   resilientdisk_<YYYYmmdd_HHMMSS>.log
@@ -654,6 +772,9 @@ resilientdisk/
   store.py         SQLite
   report.py        JSON / CSV / Markdown
   viz.py           自包含 HTML 可视化
+  presets.py       V1.3.0：5 档模式预设（CLI 与 GUI 共用唯一参数源）
+  check.py         V1.3.0：体检三档阈值、简化 Markdown/JSON 报告、Top 5 受影响文件
+  gui.py           V1.3.0：Tkinter GUI 向导 + 可无窗口单测的纯逻辑层（顶层不导入 tkinter）
   cli.py           命令行 + 交互向导 + 防呆/熔断
   synth.py         合成镜像 + 故障注入（自检/演示）
 tools/
@@ -703,7 +824,10 @@ tools/
   not been tested on real 4Kn hardware.
 - **Phase 3 (overwrite analysis, USN timeline, confidence score, 3D view) is not
   implemented.** Everything reported is exact data from real reads and current metadata.
-- **GUI**: the visualization is a self-contained HTML report; no desktop GUI yet.
+- **GUI (V1.3.0)**: the default entry is a plain Tkinter wizard (5 shared presets,
+  health-check vs rescue, optional image checkbox, resume latest, advanced preset panel).
+  The visualization remains a self-contained offline HTML report; the old text wizard is
+  kept as `resilientdisk wizard`. If tkinter is unavailable the default entry falls back to it.
 - **Non-Windows filesystems** (ext4/APFS/...) are only sector-scanned, without file mapping.
 
 ---
@@ -738,7 +862,8 @@ SignPath OSS 的预期流程，在申请通过前保持禁用。
 6. 不做 USN 日志、$LogFile、删除记录簇链解析（阶段三）。
 7. 不做写盘修复、坏块重映射、固件操作。
 8. 非 Windows 原生文件系统（ext4/APFS 等）只做扇区扫描。
-9. GUI 尚未实现，当前可视化是浏览器中的只读报告。
+9. V1.3.0 的 GUI 是 Tkinter 向导（选卷/模式/是否镜像/恢复上次/高级参数折叠面板），
+   不是完整的数据浏览桌面端；详细分析仍看离线 HTML 或 CLI。无 tkinter 时自动回退文本向导。
 
 ---
 

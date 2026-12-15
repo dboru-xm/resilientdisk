@@ -12,8 +12,10 @@ import time
 from pathlib import Path
 
 from . import __version__
+from . import check as check_report
 from . import device_watch
 from . import eventlog
+from . import presets as mode_presets
 from . import remap as drive_remap
 from . import reset as usbreset
 from . import verify as image_verify
@@ -59,6 +61,8 @@ STATUS_TEXT = {
 
 # 供交互向导在 scan 结束后找到刚创建的扫描记录
 _LAST_SCAN_ID: int | None = None
+# V1.3.0：GUI 在 worker 线程执行完成后据此自动打开最终报告目录。
+_LAST_REPORT_DIR: Path | None = None
 
 # --------------------------------------------------------------------------
 # V1.0.1 防呆与快速失败
@@ -255,30 +259,51 @@ def _scan_config(args) -> ScanConfig:
     `--make-image` 默认启用“极限温柔抢救”参数（零重试 / 3s 超时 / 1.5s 冷却 /
     4M 逃逸上限 / 512K 块）；任何显式命令行参数都会覆盖对应默认值。
     """
-    make_image = bool(getattr(args, "make_image", None))
+    make_image = bool(getattr(args, "make_image", None)) and not bool(
+        getattr(args, "no_image", False)
+    )
+    conservative = bool(getattr(args, "conservative", False))
 
     def pick(value, rescue_default, normal_default):
         if value is not None:
             return value
         return rescue_default if make_image else normal_default
 
-    block_size_text = pick(args.block_size, "512K", "1M")
-    timeout_s = float(pick(args.timeout, 3.0, 30.0))
-    retries = int(pick(args.retries, 0, 3))
+    if conservative:
+        preset = mode_presets.CONSERVATIVE_SCAN
+        base_block = "64K"
+        base_timeout = float(preset.timeout_s)
+        base_retries = preset.retries if make_image else 3
+        base_escape_max = "4M" if make_image else "32M"
+    else:
+        base_block = "512K" if make_image else "1M"
+        base_timeout = 3.0 if make_image else 30.0
+        base_retries = 0 if make_image else 3
+        base_escape_max = "4M" if make_image else "32M"
+
+    block_size_text = args.block_size if args.block_size is not None else base_block
+    timeout_s = float(args.timeout if args.timeout is not None else base_timeout)
+    retries = int(args.retries if args.retries is not None else base_retries)
     escape_after = int(pick(args.escape_after, 2, 2))
-    escape_max_step = int(parse_size(pick(args.escape_max_step, "4M", "32M"), 32 << 20))
+    escape_max_step = int(parse_size(pick(args.escape_max_step, base_escape_max, base_escape_max), 32 << 20))
     gentle = args.gentle
     if gentle is None:
         gentle = make_image
     cooldown_s = args.cooldown
     if cooldown_s is None:
-        cooldown_s = 1.5 if gentle else 0.0
+        if conservative:
+            cooldown_s = mode_presets.CONSERVATIVE_SCAN.cooldown_s
+        else:
+            cooldown_s = 1.5 if gentle else 0.0
     slow_ms = args.slow_ms
     if slow_ms is None:
         # v1.0：温柔模式面向濒死设备，512K 读 0.5s 属于正常状态；
         # 用普通模式的 300ms 阈值会把健康块全标成 slow。冷却时间另由引擎
         # 记账并从 elapsed/吞吐中扣除，绝不参与慢块判定。
-        slow_ms = 1500 if gentle else 300
+        if conservative:
+            slow_ms = mode_presets.CONSERVATIVE_SCAN.slow_ms
+        else:
+            slow_ms = 1500 if gentle else 300
 
     config = ScanConfig(
         block_size=int(parse_size(block_size_text, 1 << 20)),
@@ -372,6 +397,85 @@ def _scan_config(args) -> ScanConfig:
     return config
 
 
+def _check_config(args) -> ScanConfig:
+    """V1.3.0：体检参数（标准/快速共用 presets.py，强制单遍只读）。
+
+    显式 `--block-size/--timeout/--slow-ms/--cooldown/--retries` 可覆盖预设；
+    Pass 2、inline surgical、surgical 全部固定关闭，且不使用历史坏块黑名单。
+    """
+    quick = bool(getattr(args, "quick", False))
+    preset = mode_presets.check_preset(quick)
+    block_size = (
+        int(parse_size(args.block_size, preset.block_size))
+        if getattr(args, "block_size", None) is not None
+        else preset.block_size
+    )
+    timeout_s = float(
+        args.timeout
+        if getattr(args, "timeout", None) is not None
+        else preset.timeout_s
+    )
+    retries = int(
+        args.retries
+        if getattr(args, "retries", None) is not None
+        else preset.retries
+    )
+    slow_ms = int(
+        args.slow_ms
+        if getattr(args, "slow_ms", None) is not None
+        else preset.slow_ms
+    )
+    cooldown_s = float(
+        args.cooldown
+        if getattr(args, "cooldown", None) is not None
+        else preset.cooldown_s
+    )
+    config = ScanConfig(
+        block_size=block_size,
+        rate_bps=0,
+        timeout_s=timeout_s,
+        retries=retries,
+        retry_delay_s=0.0,
+        slow_ms=slow_ms,
+        skip_free=False,
+        skip_bad_files=False,
+        max_bytes=int(parse_size(getattr(args, "max_bytes", "0"), 0) or 0),
+        start_offset=0,
+        end_offset=0,
+        escape_after=2,
+        escape_step=1 << 20,
+        escape_max_step=32 << 20,
+        probe_size=4096,
+        forced_escape_step=4 << 20,
+        lost_after=3,
+        probe_timeout_s=5.0,
+        gentle=False,
+        cooldown_s=cooldown_s,
+        rescan_enabled=False,
+        rescan_step=4096,
+        rescan_timeout_s=2.0,
+        rescan_retries=0,
+        inline_surgical=False,
+        inline_surgical_step=4096,
+        inline_surgical_max_bytes=1 << 20,
+        inline_surgical_escape_after=8,
+        inline_surgical_fail_stop=16,
+        inline_surgical_pause_every=0,
+        inline_surgical_pause_seconds=0.5,
+    )
+    if config.block_size <= 0 or config.block_size > 64 << 20:
+        raise SystemExit("--block-size 必须在 1B~64M 之间")
+    if config.timeout_s <= 0:
+        raise SystemExit("--timeout 必须大于 0")
+    if config.retries < 0:
+        raise SystemExit("--retries 必须 >= 0")
+    if config.slow_ms <= 0:
+        raise SystemExit("--slow-ms 必须大于 0")
+    if config.cooldown_s < 0:
+        raise SystemExit("--cooldown 不能为负")
+    return config
+
+
 def _print_gentle_config(config: ScanConfig) -> None:
     if getattr(config, "gentle", False):
         print(
@@ -450,6 +554,41 @@ def _generate_outputs(store: Store, scan_id: int, out_dir: Path, max_files: int 
     return outputs
 
 
+def _generate_check_outputs(
+    store: Store, scan_id: int, out_dir: Path, preset_key: str | None = None
+) -> tuple[dict, dict[str, Path]]:
+    """V1.3.0：只生成简化体检 Markdown + JSON（不生成完整 scan 报告）。"""
+    report, outputs = check_report.export_check_report(
+        store, scan_id, out_dir, preset_key=preset_key
+    )
+    return report, outputs
+
+
+def _print_check_summary(report: dict, outputs: dict[str, Path] | None = None) -> None:
+    scan = report["scan"]
+    rates = report["rates"]
+    print("")
+    print(f"体检#{scan['id']} 结论: {report['conclusion']}")
+    print(
+        f"  健康率 {rates['healthy_percent']:.3f}% / "
+        f"慢块率 {rates['slow_percent']:.3f}% / "
+        f"坏块率 {rates['bad_percent']:.3f}%"
+        f"（已检查 {human_size(rates['checked_bytes'])}）"
+    )
+    print(f"  下一步: {report['next_step']['advice']}")
+    if report["top_files"]:
+        print("  受影响文件 Top 5:")
+        for index, item in enumerate(report["top_files"][:5], 1):
+            print(
+                f"    {index}. {item['path']}  "
+                f"坏块 {human_size(item['bad_bytes'])} / "
+                f"慢块 {human_size(item['slow_bytes'])}"
+            )
+    if outputs:
+        for key, path in outputs.items():
+            print(f"  {key:8s} {Path(path).resolve()}")
+
+
 def _print_outputs(outputs: dict[str, Path], out_dir: Path | None = None) -> None:
     resolved = {key: Path(path).resolve() for key, path in outputs.items()}
     if out_dir is not None:
@@ -468,9 +607,12 @@ def _timestamp() -> str:
     return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
-def _new_report_dir(scan_id: int | None = None) -> Path:
+def _new_report_dir(scan_id: int | None = None, prefix: str = "scan") -> Path:
     root = Path.cwd() / "ResilientDisk_Reports"
-    base = root / (f"scan_{_timestamp()}" if scan_id is None else f"scan_{scan_id}")
+    if scan_id is None:
+        base = root / f"{prefix}_{_timestamp()}"
+    else:
+        base = root / f"{prefix}_{scan_id}"
     candidate = base
     suffix = 2
     while candidate.exists():
@@ -1648,16 +1790,29 @@ def _print_log_path() -> None:
 
 
 def cmd_scan(args) -> int:
-    global _LAST_SCAN_ID
+    global _LAST_SCAN_ID, _LAST_REPORT_DIR
     _LAST_SCAN_ID = None
+    _LAST_REPORT_DIR = None
+    if getattr(args, "no_image", False):
+        # V1.3.0：显式 --no-image 优先于 --make-image（抢救模式可用它关闭镜像）。
+        args.make_image = None
     if not (args.image or args.device is not None or args.volume):
         print("必须指定 --image / --device / --volume 之一", file=sys.stderr)
         return 2
-    config = _scan_config(args)
+    check_mode = bool(getattr(args, "_check_mode", False))
+    config = getattr(args, "_config_override", None) or _scan_config(args)
     eventlog.start(
         avoid_drive=_source_drive_of_target(getattr(args, "volume", "") or "", "volume")
     )
-    _print_gentle_config(config)
+    if check_mode:
+        print(
+            f"只读体检（单遍，不运行 Pass 2 / inline surgical / surgical）："
+            f"块 {human_size(config.block_size)} / 超时 {config.timeout_s:g}s / "
+            f"慢块阈值 {config.slow_ms}ms / 冷却 {config.cooldown_s:g}s",
+            file=sys.stderr,
+        )
+    else:
+        _print_gentle_config(config)
     # _open_target / 掉盘重开使用有效超时（--make-image 默认 3s）。
     args.timeout = config.timeout_s
     try:
@@ -1758,12 +1913,13 @@ def cmd_scan(args) -> int:
                 print("已取消", file=sys.stderr)
                 return 0
 
+        report_prefix = "check" if check_mode else "scan"
         report_dir = _resolve_report_dir(args)
         # 不要把报告写回正在抢救的源卷（例如从 U 盘目录直接双击 exe）。
         if target_kind == "volume" and len(raw_target) >= 6 and raw_target[4].isalpha():
             source_drive = raw_target[4].upper() + ":"
             if report_dir.drive.upper() == source_drive:
-                fallback = store.data_dir / "reports" / f"scan_{_timestamp()}"
+                fallback = store.data_dir / "reports" / f"{report_prefix}_{_timestamp()}"
                 print(
                     f"警告: 报告目录位于源卷 {source_drive} 上，改为 {fallback}",
                     file=sys.stderr,
@@ -1772,13 +1928,14 @@ def cmd_scan(args) -> int:
         try:
             report_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            fallback = store.data_dir / "reports" / f"scan_{_timestamp()}"
+            fallback = store.data_dir / "reports" / f"{report_prefix}_{_timestamp()}"
             print(
                 f"警告: 无法创建报告目录 {report_dir}（{exc}），改用 {fallback}",
                 file=sys.stderr,
             )
             report_dir = fallback
             report_dir.mkdir(parents=True, exist_ok=True)
+        _LAST_REPORT_DIR = report_dir
         config_data = config.to_dict()
         config_data.update(
             {
@@ -1788,6 +1945,14 @@ def cmd_scan(args) -> int:
                 "report_dir": str(report_dir),
             }
         )
+        if check_mode:
+            config_data["mode"] = "check"
+            config_data["check_quick"] = bool(getattr(args, "_check_quick", False))
+            config_data["check_preset"] = (
+                mode_presets.QUICK_CHECK.key
+                if getattr(args, "_check_quick", False)
+                else mode_presets.STANDARD_CHECK.key
+            )
         image_path: Path | None = None
         if args.make_image:
             image_path = Path(args.make_image).expanduser().resolve()
@@ -1971,7 +2136,16 @@ def cmd_scan(args) -> int:
             print(f"⚠️ 镜像写入异常: {summary['image_error']}", file=sys.stderr)
         if image_writer is not None:
             print(f"镜像已写入: {human_size(image_writer.written)} / {human_size(size)}", file=sys.stderr)
-        if not args.no_export:
+        if check_mode:
+            report, outputs = _generate_check_outputs(
+                store,
+                scan_id,
+                report_dir,
+                preset_key=config_data.get("check_preset"),
+            )
+            _print_check_summary(report, outputs)
+            _open_outputs(outputs, report_dir, args, kind="folder")
+        elif not args.no_export:
             print("\n生成报告:", file=sys.stderr)
             outputs = _generate_outputs(store, scan_id, report_dir, max_files=int(args.web_files))
             _print_outputs(outputs, report_dir)
@@ -1996,13 +2170,157 @@ def cmd_scan(args) -> int:
             store.close()
 
 
+def _normalize_drive_arg(raw: str | None) -> str | None:
+    """把 E / E: / E:\\ 规范化为 E:；不是单盘符则返回 None。"""
+    text = str(raw or "").strip().rstrip("\\/")
+    if text.endswith(":"):
+        text = text[:-1]
+    if len(text) == 1 and text.isascii() and text.isalpha():
+        return text.upper() + ":"
+    return None
+
+
+def cmd_check(args) -> int:
+    """V1.3.0 只读体检：复用 scan 的只读单遍引擎，但固定禁用后续恢复阶段。"""
+    volume_raw = getattr(args, "volume", None)
+    image = getattr(args, "image", None)
+    if image and volume_raw:
+        print("体检目标只能指定盘符或 --image 之一", file=sys.stderr)
+        return 2
+    if not image and not volume_raw:
+        print("必须指定盘符，例如: resilientdisk check E:", file=sys.stderr)
+        return 2
+    config = _check_config(args)
+    argv = ["scan"]
+    if image:
+        argv += ["--image", str(image)]
+    else:
+        volume = _normalize_drive_arg(volume_raw)
+        if not volume:
+            print(f"无效盘符: {volume_raw}（示例: E 或 E:）", file=sys.stderr)
+            return 2
+        argv += ["--volume", volume]
+    if getattr(args, "no_fs", False):
+        argv.append("--no-fs")
+    if getattr(args, "max_bytes", "0") not in (None, "", "0", 0):
+        argv += ["--max-bytes", str(args.max_bytes)]
+    if getattr(args, "yes", False):
+        argv.append("--yes")
+    if getattr(args, "no_open", False):
+        argv.append("--no-open")
+    if getattr(args, "allow_large", False):
+        argv.append("--allow-large")
+    if getattr(args, "overwrite_image", False):
+        argv.append("--overwrite-image")
+    if getattr(args, "create_image", None):
+        argv += ["--make-image", str(args.create_image)]
+    if getattr(args, "output_dir", None):
+        argv += ["--output-dir", str(args.output_dir)]
+    argv += ["--no-rescan", "--no-blacklist", "--label", "体检"]
+    scan_args = build_parser().parse_args(argv)
+    scan_args.db = getattr(args, "db", None)
+    scan_args._config_override = config
+    scan_args._check_mode = True
+    scan_args._check_quick = bool(getattr(args, "quick", False))
+    if not getattr(scan_args, "output_dir", None):
+        # 需求指定默认目录 ResilientDisk_Reports/check_<时间戳>/。
+        scan_args.output_dir = str(_new_report_dir(prefix="check"))
+    return cmd_scan(scan_args)
+
+
+def _unfinished_progress(row) -> str:
+    stats = json.loads(row["stats_json"] or "{}")
+    planned = int(stats.get("planned_bytes") or row["total_bytes"] or 0)
+    done = int(stats.get("scanned_bytes") or 0) + int(stats.get("bad_bytes") or 0)
+    if planned > 0:
+        percent = min(100.0, done * 100.0 / planned)
+        return f"{percent:.1f}% ({done}/{planned} B)"
+    return "-"
+
+
+def _unfinished_scan_table(rows) -> str:
+    body = []
+    for index, row in enumerate(rows, 1):
+        config = json.loads(row["config_json"] or "{}")
+        image = "是" if config.get("image_path") else "否"
+        body.append(
+            [
+                index,
+                row["id"],
+                row["target"],
+                row["fs_type"] or "-",
+                STATUS_TEXT.get(row["status"], row["status"]),
+                _unfinished_progress(row),
+                row["updated_at"] or row["started_at"] or "-",
+                image,
+            ]
+        )
+    return _table(
+        ["序号", "scan_id", "目标盘", "文件系统", "状态", "进度", "最后活动时间", "已建镜像"],
+        body,
+    )
+
+
+def _choose_unfinished_scan(rows):
+    """TTY 下选择未完成扫描；返回 sqlite3.Row 或 None（退出）。"""
+    while True:
+        raw = input("请输入要续传的序号（q 退出）: ").strip()
+        if raw.lower() in ("q", "quit", "exit"):
+            return None
+        if raw.isdigit():
+            index = int(raw)
+            if 1 <= index <= len(rows):
+                return rows[index - 1]
+        print("  ✗ 输入无效，请输入列表中的序号。")
+
+
 def cmd_resume(args) -> int:
     store = Store(args.db)
-    row = store.get_scan(int(args.scan_id))
+    selected_id = getattr(args, "scan_id", None)
+    latest = bool(getattr(args, "latest", False))
+    if selected_id is not None and latest:
+        print("resume <id> 与 --latest 不能同时使用", file=sys.stderr)
+        store.close()
+        return 2
+    if selected_id is None:
+        if latest:
+            row = store.latest_unfinished_scan()
+            if row is None:
+                print("没有未完成的扫描，无需续传。")
+                store.close()
+                return 0
+            selected_id = int(row["id"])
+        else:
+            rows = store.list_unfinished_scans()
+            if not rows:
+                print("没有未完成的扫描，无需续传。")
+                store.close()
+                return 0
+            print("未完成的扫描（按最后活动时间倒序）：")
+            print(_unfinished_scan_table(rows))
+            if not _can_prompt():
+                print(
+                    "错误: 非交互环境无法交互选择续传扫描；"
+                    "请使用 `resilientdisk resume <id>` 或 `resilientdisk resume --latest`。",
+                    file=sys.stderr,
+                )
+                store.close()
+                return 2
+            chosen = _choose_unfinished_scan(rows)
+            if chosen is None:
+                print("已取消。")
+                store.close()
+                return 0
+            selected_id = int(chosen["id"])
+            print(f"已选择扫描 #{selected_id}。")
+    args.scan_id = int(selected_id)
+    row = store.get_scan(int(selected_id))
     if row is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
         store.close()
         return 2
+    global _LAST_REPORT_DIR
+    _LAST_REPORT_DIR = None
     eventlog.start(
         avoid_drive=_source_drive_of_target(row["target"] or "", row["target_kind"])
     )
@@ -2029,15 +2347,18 @@ def cmd_resume(args) -> int:
         )
     args.timeout = config.timeout_s
     _print_gentle_config(config)
+    is_check_scan = config_data.get("mode") == "check"
+    report_prefix = "check" if is_check_scan else "scan"
     report_dir = _resolve_report_dir(args, config_data, int(row["id"]))
     if row["target_kind"] == "volume" and len(row["target"] or "") >= 6 and row["target"][4].isalpha():
         source_drive = row["target"][4].upper() + ":"
         if report_dir.drive.upper() == source_drive:
-            fallback = store.data_dir / "reports" / f"scan_{_timestamp()}"
+            fallback = store.data_dir / "reports" / f"{report_prefix}_{_timestamp()}"
             print(f"警告: 报告目录位于源卷 {source_drive} 上，改为 {fallback}", file=sys.stderr)
             report_dir = fallback
     if getattr(args, "output_dir", None):
         store.update_config(int(row["id"]), report_dir=str(report_dir))
+    _LAST_REPORT_DIR = report_dir
     image_file = _image_path_from_config(config_data)
     image_path = (
         image_file if image_file is not None and not getattr(args, "no_image", False) else None
@@ -2262,7 +2583,16 @@ def cmd_resume(args) -> int:
                 f"冷却 {summary.get('inline_surgical_cooldown_s', 0)} s）",
                 file=sys.stderr,
             )
-        if not args.no_export:
+        if is_check_scan:
+            report, outputs = _generate_check_outputs(
+                store,
+                int(row["id"]),
+                report_dir,
+                preset_key=config_data.get("check_preset"),
+            )
+            _print_check_summary(report, outputs)
+            _open_outputs(outputs, report_dir, args, kind="folder")
+        elif not args.no_export:
             print("\n更新报告:", file=sys.stderr)
             outputs = _generate_outputs(store, int(row["id"]), report_dir, max_files=int(args.web_files))
             _print_outputs(outputs, report_dir)
@@ -3096,6 +3426,24 @@ def cmd_wizard() -> int:
         _pause_on_exit(code)
 
 
+def _cmd_wizard_command(_args) -> int:
+    """`resilientdisk wizard` 子命令入口（传给 main 的 func 需要接收 args）。"""
+    return cmd_wizard()
+
+
+def cmd_gui() -> int:
+    """V1.3.0 默认入口：Tkinter GUI 向导；无 tkinter/Tk 时回退到原文本向导。"""
+    try:
+        import tkinter  # noqa: F401  仅探测标准库是否可用
+        from . import gui
+    except Exception:
+        return cmd_wizard()
+    try:
+        return gui.run_gui()
+    except gui.TkUnavailableError:
+        return cmd_wizard()
+
+
 def _wizard_body() -> int:
     global _LAST_SCAN_ID
     print("=" * 62)
@@ -3281,9 +3629,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-export", action="store_true", help="扫描结束不生成报告")
     p.add_argument("--web-files", type=int, default=80, help="HTML 中展示的文件行数")
     p.add_argument(
-        "--make-image", metavar="PATH",
+        "--make-image", "--create-image", dest="make_image", metavar="PATH",
         help="抢救式镜像：边扫边存 .img，坏块填 0x00；默认启用极限温柔参数"
-             "（--retries 0 --timeout 3 --block-size 512K --escape-max-step 4M --gentle）",
+             "（--retries 0 --timeout 3 --block-size 512K --escape-max-step 4M --gentle）；"
+             "--create-image 为等价别名",
+    )
+    p.add_argument(
+        "--no-image", action="store_true", default=False,
+        help="V1.3.0：不创建/写入镜像；与 --make-image 同时给出时以 --no-image 为准",
+    )
+    p.add_argument(
+        "--conservative", action="store_true", default=False,
+        help="V1.3.0 保守扫描预设：64K 块 / 10s 超时 / 1500ms 慢块阈值 / 1s 冷却；"
+             "未显式给出镜像参数时默认不建镜像，可再配 --make-image <PATH>",
     )
     p.add_argument("--overwrite-image", action="store_true", help="允许覆盖已存在且非空的镜像")
     p.add_argument("--escape-after", type=int, default=None, help="连续 N 块失败后进入逃逸（默认 2）")
@@ -3390,8 +3748,53 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_scan)
 
+    p = sub.add_parser(
+        "check", parents=[common],
+        help="V1.3.0 只读体检：单遍扫描，输出健康率/慢块率/坏块率、三档结论与 Top 5 受影响文件",
+        description=(
+            "只读体检（不是完整 scan）：固定只扫一遍，不运行 Pass 2、inline surgical 或 surgical。\n"
+            "默认标准体检：512K 块 / 10s 超时 / 1000ms 慢块阈值 / 冷却 0s；\n"
+            "--quick：1M 块 / 10s 超时 / 500ms 慢块阈值 / 冷却 0s。\n"
+            "默认不创建镜像，--create-image PATH（别名 --make-image）可同时创建磁盘镜像。"
+        ),
+        epilog=(
+            "示例:\n"
+            "  resilientdisk check E:\n"
+            "  resilientdisk check E: --quick\n"
+            "  resilientdisk check E: --create-image D:\\rescue\\E.img\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("volume", nargs="?", help="盘符，例如 E 或 E:（与 --image 二选一）")
+    p.add_argument("--image", default=None, help="离线体检已有/合成镜像（测试/演示；与盘符二选一）")
+    p.add_argument(
+        "--quick", action="store_true", default=False,
+        help="快速体检：1M 块 / 10s 超时 / 500ms 慢块阈值 / 冷却 0s",
+    )
+    p.add_argument(
+        "--create-image", "--make-image", dest="create_image", metavar="PATH",
+        help="体检时同时创建磁盘镜像（默认不创建；别名 --make-image）",
+    )
+    p.add_argument("--block-size", default=None, help="覆盖体检块大小（标准 512K / 快速 1M）")
+    p.add_argument("--timeout", type=float, default=None, help="覆盖单次读取超时秒数（默认 10s）")
+    p.add_argument("--retries", type=int, default=None, help="覆盖失败重试次数（体检默认 0）")
+    p.add_argument("--slow-ms", type=int, default=None, help="覆盖慢块阈值毫秒（标准 1000 / 快速 500）")
+    p.add_argument("--cooldown", type=float, default=None, help="覆盖失败冷却秒数（体检默认 0s）")
+    p.add_argument("--max-bytes", default="0", help="最多检查字节数（抽样/冒烟测试）")
+    p.add_argument("--no-fs", action="store_true", help="跳过文件系统解析，纯扇区只读体检")
+    p.add_argument("--overwrite-image", action="store_true", help="允许覆盖已存在且非空的镜像")
+    p.add_argument("--allow-large", action="store_true", help="目标 >128GB 时不再询问")
+    p.add_argument("--output-dir", "--out", dest="output_dir", help="体检报告目录（默认 ResilientDisk_Reports/check_<时间戳>/）")
+    p.add_argument("--no-open", action="store_true", help="体检完成后不自动打开报告目录")
+    p.add_argument("--yes", "-y", action="store_true", help="跳过开始确认")
+    p.set_defaults(func=cmd_check)
+
     p = sub.add_parser("resume", parents=[common], help="从断点续传")
-    p.add_argument("scan_id", type=int)
+    p.add_argument("scan_id", type=int, nargs="?", default=None, help="扫描记录 ID；省略时交互选择未完成扫描")
+    p.add_argument(
+        "--latest", action="store_true", default=False,
+        help="直接续传最近一次未完成扫描（最后活动时间最新，忽略已完成）",
+    )
     p.add_argument("--no-export", action="store_true")
     p.add_argument("--web-files", type=int, default=80)
     p.add_argument(
@@ -3605,6 +4008,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", parents=[common], help="环境自检")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser(
+        "wizard", parents=[common],
+        help="原文本交互向导（V1.3.0 起为显式命令；无 tkinter 时默认入口自动回退）",
+    )
+    p.set_defaults(func=_cmd_wizard_command)
     return parser
 
 
@@ -3617,8 +4026,8 @@ def main(argv=None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     if not argv:
-        # 双击 exe / 无参数运行：进入交互向导，而不是闪退或报 argparse 错误
-        return cmd_wizard()
+        # V1.3.0：无参数默认进入 Tkinter GUI 向导；无 tkinter 时回退到文本向导。
+        return cmd_gui()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

@@ -318,6 +318,27 @@ class Store:
             ).fetchone()
         return row
 
+    def list_unfinished_scans(self, limit: int = 100) -> list[sqlite3.Row]:
+        """V1.3.0：按最后活动时间倒序列出 paused/device_lost/running 未完成扫描。"""
+        return list(
+            self._conn.execute(
+                """SELECT * FROM scans
+                   WHERE status IN ('running','paused','device_lost')
+                   ORDER BY COALESCE(NULLIF(updated_at, ''), started_at) DESC, id DESC
+                   LIMIT ?""",
+                (max(1, int(limit)),),
+            )
+        )
+
+    def latest_unfinished_scan(self) -> sqlite3.Row | None:
+        """V1.3.0：最近一次有活动的未完成扫描（供 resume --latest）。"""
+        return self._conn.execute(
+            """SELECT * FROM scans
+               WHERE status IN ('running','paused','device_lost')
+               ORDER BY COALESCE(NULLIF(updated_at, ''), started_at) DESC, id DESC
+               LIMIT 1"""
+        ).fetchone()
+
     def latest_done_scan(self, target: str) -> sqlite3.Row | None:
         """同一目标最近一次完成的扫描（用于坏块黑名单）。"""
         return self._conn.execute(

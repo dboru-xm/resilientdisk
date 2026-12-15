@@ -1,13 +1,14 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.2.0**（inline surgical / verify 镜像自检 / 三类找回统计口径）
+当前版本：**V1.3.0**（只读体检 `check` / 5 档模式预设 / `resume` 无参与 `--latest` / Tkinter GUI 向导）
 
-ResilientDisk 是一个**只读**的“温柔抢救 + 全量镜像”工具，专为**小容量、易假死的移动存储设备**
+ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
 
-它不修盘、不写源设备、不做数据恢复魔法。它做的事只有一件：
-**在设备一次次掉盘的过程中，尽可能把能读到的字节按原位置存进一个全量镜像里，并告诉你哪里读不出来、哪些文件受影响。**
+它不修盘、不写源设备、不做数据恢复魔法。**设备还能正常读时，用体检模式只读扫一遍看健康度；
+已经掉盘/濒死时，用温柔抢救模式在一次次掉盘的过程中尽可能把能读到的字节按原位置存进全量镜像。**
+两种模式都会告诉你哪里读不出来、哪些文件受影响。
 
 > 全量镜像不是“复制粘贴”。复制粘贴只保留“能读出来的文件内容”，会丢掉时间戳、目录项、
 > 文件碎片、未分配空间和坏块位置；镜像保留的是**原始结构属性**（底层文件系统结构 + 时间戳 +
@@ -17,10 +18,16 @@ ResilientDisk 是一个**只读**的“温柔抢救 + 全量镜像”工具，�
 
 ## 目录
 
+- [两类用法：体检 vs 抢救](#两类用法体检-vs-抢救)
 - [它适合谁 / 不适合谁](#它适合谁--不适合谁)
 - [为什么是“全量镜像”](#为什么是全量镜像)
 - [核心能力](#核心能力)
 - [5 分钟上手](#5-分钟上手)
+- [GUI 向导（V1.3.0 默认入口）](#gui-向导v130-默认入口)
+- [模式预设（CLI 与 GUI 共用）](#模式预设cli-与-gui-共用)
+- [只读体检 check（V1.3.0）](#只读体检-checkv130)
+- [U 盘弹“是否扫描修复”时怎么办](#u-盘弹是否扫描修复时怎么办)
+- [resume 无需记住 scan_id（V1.3.0）](#resume-无需记住-scan_idv130)
 - [最佳实践（强烈建议先读）](#最佳实践强烈建议先读)
 - [掉盘时会发生什么](#掉盘时会发生什么)
 - [输出与目录](#输出与目录)
@@ -32,6 +39,7 @@ ResilientDisk 是一个**只读**的“温柔抢救 + 全量镜像”工具，�
 - [常见问题](#常见问题)
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
+- [V1.3.0 变更](#v130-变更)
 - [V1.2.0 变更](#v120-变更)
 - [V1.0.1 变更](#v101-变更)
 - [开发、测试与构建](#开发测试与构建)
@@ -39,16 +47,33 @@ ResilientDisk 是一个**只读**的“温柔抢救 + 全量镜像”工具，�
 
 ---
 
+## 两类用法：体检 vs 抢救
+
+| | **体检模式（日常健康检查）** | **抢救模式（已经掉盘/濒死）** |
+|---|---|---|
+| 什么时候用 | 日常检查、二手验货、U 盘弹出“是否扫描修复”后想先确认健康度、拷贝文件偶发变慢时 | 设备已经识别不稳定、一拷贝就掉盘、盘符反复消失，想趁彻底坏掉前保住数据 |
+| 入口 | `resilientdisk` GUI 选“快速体检/标准体检”，或 `resilientdisk check E:`（`--quick` 快速） | GUI 选“温柔抢救/极慢抢救”，或 `resilientdisk scan --gentle --make-image PATH` |
+| 做什么 | **只读扫一遍**：给出健康率/慢块率/坏块率、三档结论、Top 5 受影响文件和下一步建议 | 分块温柔读取、超时/冷却/掉盘续传，把能读到的原始字节写进 `.img`，再做报告 |
+| 镜像默认 | **不建镜像**（可勾选“同时创建磁盘镜像”或 `--create-image PATH`） | **默认建镜像且不可取消**（GUI）；CLI 显式 `--make-image PATH`，`--no-image` 可关闭 |
+| 会不会跑后续恢复阶段 | **不会**：不跑 Pass 2、不跑 inline surgical、不跑 surgical | 可配置 Pass 2 / inline surgical 等抢救阶段 |
+| 对源设备 | 只读，不写入、不修复 | 只读，不写入、不修复 |
+
+> 一句话：**先体检，后抢救。** 设备还能正常读时先做 `check`，别急着格式化或 `chkdsk /f`；
+> 体检提示“建议尽快备份”且设备不稳定时，再按抢救流程做镜像。
+
+---
+
 ## 它适合谁 / 不适合谁
 
 | 适合 | 不适合 |
 |---|---|
-| 插上能识别、一拷贝就掉盘的 TF / SD / U 盘 | 内置 SATA / NVMe 系统盘（请用专业工具） |
+| 插上能识别、可能一拷贝就掉盘的 TF / SD / U 盘（先 `check` 判断健康度） | 内置 SATA / NVMe 系统盘（请用专业工具） |
 | 录音笔、行车记录设备、运动相机 / 随身记录设备 | 硬件 RAID、服务器存储 |
 | 文件系统还在、但主控随时会挂的小容量设备 | 需要“修复坏道 / 重映射 / 恢复删除文件”的场景 |
 | 想先做只读镜像、再慢慢做复核 / 分析 | **大容量移动硬盘的全量镜像：本工具不支持，>128 GB 会被红色警告并默认拒绝** |
 
-**定位一句话：小容量、易假死、值得抢救的移动存储。** 它追求的是“在设备彻底死掉之前，把能拿的数据按原样拿下来”，不是速度，也不是“修复”。
+**定位一句话：小容量移动存储的只读体检与温柔抢救。** 健康时先体检确认；
+濒死时争取“在设备彻底死掉之前，把能拿的数据按原样拿下来”；不是速度，也不是“修复”。
 
 ---
 
@@ -75,6 +100,8 @@ ResilientDisk 是一个**只读**的“温柔抢救 + 全量镜像”工具，�
 | 能力 | 说明 |
 |---|---|
 | **绝不写源设备** | 设备句柄只请求 `GENERIC_READ`；没有写盘修复、坏道重映射、格式化逻辑 |
+| **只读体检（V1.3.0）** | `check` / GUI 快速/标准体检，单遍扫描给出健康率、慢块率、坏块率与三档结论 |
+| **模式预设与 GUI 向导（V1.3.0）** | 5 档预设 CLI/GUI 共用；默认 Tkinter GUI，无 tkinter 回退文本向导，CLI 全保留 |
 | **极限温柔模式** | `--make-image` 默认零重试、3 s 超时、512 K 块、1.5 s 冷却，尽量不让主控“一口气喘不上来” |
 | **假死熔断** | 盘符还在但卷不可用时，强制 `IOCTL_STORAGE_CHECK_VERIFY`，失败立即停扫并存断点，不会把假死当坏块“零填充跳过” |
 | **断点续传** | 掉盘/中断后 `resume` 从断点继续，已完成的区间不重读；131 次掉盘也只往前推进，不倒退 |
@@ -89,16 +116,21 @@ ResilientDisk 是一个**只读**的“温柔抢救 + 全量镜像”工具，�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.2.0-win64.zip`，解压到**非源盘**目录
+1. 从 Releases 下载 `resilientdisk-V1.3.0-win64.zip`，解压到**非源盘**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
-3. 无参数双击进入向导：选卷 → 选 `[4] 极限温柔抢救模式` → 输入镜像保存路径 → 确认。
-4. 扫描中掉盘时按提示操作；结束后自动生成 HTML 报告。
+3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
+   体检模式默认不建镜像，可勾选“同时创建磁盘镜像”；抢救模式默认勾选且不可取消。
+4. 点“开始”后显示简易进度窗口；完成后自动打开报告目录。
+   体检报告在 `ResilientDisk_Reports/check_<时间戳>/`；抢救报告在 `scan_<时间戳>/`。
 
 ```powershell
 # 也可以直接用命令
 .\resilientdisk.exe doctor
 .\resilientdisk.exe volumes
+.\resilientdisk.exe check E:                         # 只读标准体检（不建镜像）
+.\resilientdisk.exe check E: --quick                 # 快速体检
+.\resilientdisk.exe check E: --create-image D:\rescue\E.img
 .\resilientdisk.exe scan --volume G --plan-only
 .\resilientdisk.exe scan --volume G --make-image D:\rescue\G.img
 .\resilientdisk.exe report 1 --format html,json,csv,md
@@ -114,28 +146,156 @@ python -m resilientdisk doctor
 ### 典型流程（管理员 PowerShell）
 
 ```powershell
-# 1. 只打印计划，确认要扫的范围
+# 1. 先只读体检（日常/U盘提示扫描修复时；不写盘、不建镜像）
+python -m resilientdisk check E:
+
+# 2. 只打印计划，确认要扫的范围
 python -m resilientdisk scan --volume G --plan-only
 
-# 2. 全量温柔镜像（推荐）
+# 3. 确实需要抢救时：全量温柔镜像（推荐）
 python -m resilientdisk scan --volume G --make-image D:\rescue\G.img
 
-# 3. 掉盘后：按提示物理拔插（必要时去磁盘管理分配盘符），然后续传
-python -m resilientdisk resume 1
+# 4. 掉盘后：按提示物理拔插（必要时去磁盘管理分配盘符），然后续传
+#    不用记 scan_id：直接恢复最近一次未完成扫描
+python -m resilientdisk resume --latest
+#    或交互选择；也可继续用旧的 `resume <id>`
+python -m resilientdisk resume
 
-# 4. 生成报告 / 可视化
+# 5. 生成报告 / 可视化
 python -m resilientdisk report 1 --format html,json,csv,md
 python -m resilientdisk visualize 1
 
-# 4.5 镜像完整性自检（只读镜像文件，不打开物理设备）
+# 5.5 镜像完整性自检（只读镜像文件，不打开物理设备）
 python -m resilientdisk verify 1
 
-# 5. 看文件级影响与坏块聚类
+# 6. 看文件级影响与坏块聚类
 python -m resilientdisk files 1 --limit 100
 python -m resilientdisk cluster 1 --gap 1M
 ```
 
 > `--plan-only` 不读数据、不创建镜像，适合先确认“要扫 14.9 GB 还是只扫有文件的 3.2 GB”。
+
+---
+
+## GUI 向导（V1.3.0 默认入口）
+
+运行 `resilientdisk`（无参数）或双击 `resilientdisk.exe` 默认打开**朴素的 Tkinter GUI 向导**：
+
+1. **设备下拉框**：列出系统当前所有有容量的卷，显示盘符、文件系统、容量与标签；
+2. **模式单选**：快速体检 / 标准体检 / 保守扫描 / 温柔抢救 / 极慢抢救（4K 起步）；
+3. **“同时创建磁盘镜像”复选框**：
+   - 两个体检模式：默认不勾，可手动勾选；
+   - 保守扫描：默认不勾，可选；
+   - 两个抢救模式：默认勾选且**不可取消**（否则就失去抢救保留原始字节的意义）；
+4. **镜像路径输入框**：勾选后可用；默认
+   `ResilientDisk_Images/rescue_<时间戳>.img`（相对当前目录；拒绝保存到源盘）；
+5. **底部按钮**：开始 / 恢复上次 / 高级参数（折叠面板）/ 退出；
+   “高级参数”显示当前模式对应参数与等价 CLI 命令，完整调参仍走 CLI；
+6. 点“开始”显示简易进度窗口（运行指示，不联机更新、不常驻）；完成后**自动打开报告目录**。
+   “恢复上次”等价于 `resume --latest`。
+
+- GUI 与 CLI 共用同一份模式预设（`resilientdisk/presets.py`），GUI 最终只是拼出并调用原 CLI 参数，
+  不另写一套扫描逻辑；**CLI 全部命令/参数保留**。
+- 无 tkinter 环境（极少数精简 Python）或 Tk 无法初始化时，默认入口自动回退到原文本向导；
+  也可显式运行 `resilientdisk wizard`。
+- GUI 不联网、不写源设备、扫描结束后即退出；打包仍是 onedir，tkinter 为标准库，无新增第三方依赖。
+
+---
+
+## 模式预设（CLI 与 GUI 共用）
+
+| 模式 | 等价参数 | 块大小 | 超时 | 慢块阈值 | 冷却 | 镜像默认 |
+|---|---|---:|---:|---:|---:|---|
+| 快速体检 | `check --quick` | 1M | 10s | 500ms | 0 | 否 |
+| 标准体检 | `check` | 512K | 10s | 1000ms | 0 | 否 |
+| 保守扫描 | `scan --conservative` | 64K | 10s | 1500ms | 1s | 可选（默认否） |
+| 温柔抢救 | `scan --gentle --make-image` | 512K | 3s | 1500ms | 1.5s | 是 |
+| 极慢抢救（4K 起步） | `scan --gentle --block-size 4K --make-image` | 4K | 3s | 1500ms | 1.5s | 是 |
+
+```powershell
+python -m resilientdisk check E:                         # 标准体检
+python -m resilientdisk check E: --quick                 # 快速体检
+python -m resilientdisk scan --volume E --conservative   # 64K 保守扫描，不建镜像
+python -m resilientdisk scan --volume E --gentle --make-image D:\rescue\E.img
+python -m resilientdisk scan --volume E --gentle --block-size 4K --make-image D:\rescue\E.img
+```
+
+- `check` 默认**不建镜像**，`--create-image <PATH>`（别名 `--make-image`）可边体检边建镜像；
+  体检的块大小/超时/慢块阈值/冷却也可显式覆盖（例如 `--slow-ms 800`）。
+- 抢救思路（`--gentle` / `--make-image`）会走温柔参数；GUI 的抢救模式强制带镜像路径。
+  `scan --no-image` 与 `--make-image` 同时给出时以 `--no-image` 为准（不创建镜像）。
+- 显式给出的 `--block-size / --timeout / --slow-ms / --cooldown / --retries` 覆盖预设默认值。
+  模式预设只定义 V1.3.0 体检/日常扫描入口，不改变未指定预设时的旧 `scan` 默认行为。
+
+---
+
+## 只读体检 check（V1.3.0）
+
+```powershell
+resilientdisk check E:                                  # 标准体检（512K / 10s / 1000ms 慢块阈值）
+resilientdisk check E: --quick                          # 快速体检（1M / 10s / 500ms 慢块阈值）
+resilientdisk check E: --create-image D:\rescue\E.img   # 体检时同时建镜像
+resilientdisk check E: --help
+```
+
+- 复用只读扫描引擎**只扫一遍**，**固定不运行 Pass 2、inline surgical、surgical**，也不使用历史坏块黑名单跳过文件；
+  不执行任何修复或写盘，镜像（若勾选）是唯一额外写入的普通文件。
+- 输出**简化体检报告**，默认写入 `ResilientDisk_Reports/check_<时间戳>/`：
+  - `check-<scan_id>-report.md`（人读）
+  - `check-<scan_id>-report.json`（机器读）
+  - 不生成 `report.html`、完整 scan CSV/JSON/MD。
+- 报告内容：**健康率 / 慢块率 / 坏块率**（以已检查字节为分母）、三档结论、
+  **Top 5 受影响文件**（坏块 + 慢块命中字节排序）、建议下一步。
+
+| 结论 | 判定（体检完成后） | 建议下一步 |
+|---|---|---|
+| **健康** | 无坏块且慢块率 **< 0.1%** | 继续使用，保留备份并定期体检 |
+| **注意** | 无坏块且慢块率 **0.1% ~ 1%**（含边界） | 先备份重要数据、考虑换盘；如需保留原始结构可用温柔抢救做镜像 |
+| **建议尽快备份** | **有坏块**，或慢块率 **> 1%** | 立即停止写入源设备，尽快备份并换盘；用温柔抢救做镜像 |
+
+> 慢块是“读出来了但慢”，不是坏块；比例阈值针对已检查字节。体检只做一遍粗粒度判断，
+> 不能替代抢救镜像，也不是“数据恢复率”的承诺。若体检中途掉盘/被中断，报告会标注未完整完成，
+> 可用 `resume --latest` 继续。
+
+---
+
+## U 盘弹“是否扫描修复”时怎么办
+
+Windows 插入 U 盘/SD 卡后弹“**是否扫描并修复此驱动器**”时，**不要急着点“扫描并修复”，
+尤其不要运行 `chkdsk /f` / `chkdsk /r`**：这类修复会写盘、改文件系统元数据，可能让本可读的数据更难找回。
+
+正确顺序：
+
+1. 先取消/关闭修复提示，**不要格式化、不要写盘**；把重要数据先复制到另一块健康磁盘（若复制中掉盘，直接停止并转抢救流程）。
+2. 以管理员身份运行：`resilientdisk check E:`（把 `E:` 换成你的盘符；时间紧可用 `check E: --quick`）。
+   也可直接无参数打开 GUI，在下拉框选 U 盘后选“快速体检/标准体检”。
+3. 看体检结论：
+   - **健康**：无坏块、慢块率 < 0.1%，可继续使用并定期复查，重要数据照常备份；
+   - **注意**：无坏块但出现慢块（0.1%~1%），先备份再考虑换盘，不要再反复写盘“测试”；
+   - **建议尽快备份**：有坏块或慢块率 > 1%，立即备份能读出的数据并换盘；设备不稳定时用
+     `scan --gentle --make-image D:\rescue\E.img` 或 GUI“温柔抢救”保留原始镜像。
+4. 体检报告只读、单遍、不改盘；`check` 默认不建镜像，需要同时留镜像就勾选 GUI 的
+   “同时创建磁盘镜像”或加 `--create-image D:\rescue\E.img`。
+
+> 为什么不用 `chkdsk /f`：它面向“文件系统逻辑错误”，而本项目针对的是读取慢/掉盘/介质坏块；
+> 写盘修复可能雪上加霜。只读体检先判断健康度，再决定是否进入温柔抢救。
+
+---
+
+## resume 无需记住 scan_id（V1.3.0）
+
+```powershell
+resilientdisk resume                 # 列出所有未完成扫描，交互选定序号续传
+resilientdisk resume --latest        # 直接续传最近一次未完成扫描（最后活动时间最新）
+resilientdisk resume 12              # 原行为完全不变
+```
+
+- `resume` 无参数会列出 `paused / device_lost / running` 的未完成扫描：
+  **scan_id、目标盘、文件系统、进度、最后活动时间、是否已建镜像**，再输入序号选择。
+- 非 TTY 环境（管道/脚本）不能交互选择：会报错并提示改用 `resume <id>` 或 `resume --latest`（退出码 2）。
+- `--latest` 只考虑未完成扫描，已完成扫描不参与；按最后活动时间（`updated_at`）倒序、同时间按 ID 倒序。
+- 没有未完成扫描时返回 0 并提示“无需续传”；`--latest` 与 `<id>` 同时给出返回 2。
+- 旧数据库、旧扫描记录、旧 `resume <id>` 行为全部兼容，无 DB schema 变更。
 
 ---
 
@@ -313,11 +473,16 @@ python -m resilientdisk verify 2 --image D:\rescue\G.img --output D:\rescue\veri
   scan-<id>-clusters.csv           坏块聚类
   scan-<id>-files.csv              文件级影响
 
+<当前目录>\ResilientDisk_Reports\check_<时间戳>\   （V1.3.0 check 体检，默认）
+  check-<scan_id>-report.md        简化体检报告（三档结论 / Top 5 / 下一步）
+  check-<scan_id>-report.json      简化体检结构化数据
+
 <exe 所在目录>\logs\
   resilientdisk_<YYYYmmdd_HHMMSS>.log   结构化运行日志（源码运行：当前目录\logs\）
 ```
 
 - 报告目录在创建扫描时写入数据库，`resume` / `report` / `visualize` 会复用，不会“续传到别处”。
+- `check` 默认输出到 `check_<时间戳>/`，可用 `--output-dir` 指定；体检报告不是完整 scan 报告。
 - `--output-dir` / `--out` 可指定目录，`--no-open` 关闭自动打开。
 - 所有偏移都是**目标区域内的相对字节偏移**，`LBA = offset / sector_size`，便于和 `ddrescue` 等工具对照。
 
@@ -327,6 +492,11 @@ python -m resilientdisk verify 2 --image D:\rescue\G.img --output D:\rescue\veri
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
+| `check <盘符>` | - | V1.3.0 只读体检，单遍；默认标准体检（512K/10s/1000ms） |
+| `check --quick` | 关 | 快速体检（1M/10s/500ms） |
+| `check --create-image <PATH>` / `--make-image` | 关 | 体检时同时建镜像（默认不建） |
+| `scan --conservative` | 关 | V1.3.0 保守扫描预设：64K/10s/1500ms/1s；默认不建镜像，可配 `--make-image` |
+| `scan --no-image` | 关 | 与 `--make-image` 同给时取消镜像（不写 `.img`） |
 | `--make-image <PATH>` | 关 | 边扫边存 `.img`；自动套用极限温柔参数 |
 | `--gentle` / `--no-gentle` | `--make-image` 时开 | 不做回头健康读、失败后强制冷却 |
 | `--block-size` | 512 K（镜像）/ 1 M | 读取块大小 |
@@ -354,13 +524,17 @@ python -m resilientdisk verify 2 --image D:\rescue\G.img --output D:\rescue\veri
 | `--manual-wait` | 600 s | 人工拔插提示最长等待，0 = 永久 |
 | `--allow-large` | 关 | >128 GB 目标不再询问 |
 | `--no-open` / `--no-export` | 关 | 不自动打开 / 不生成报告 |
+| `resume --latest` | - | V1.3.0 直接续传最近一次未完成扫描（忽略已完成） |
 
-> 完整参数见 `python -m resilientdisk scan --help`，或 exe 的 `scan --help`。
+> 完整参数见 `python -m resilientdisk scan --help` / `check --help` / `resume --help`，或 exe 对应 `--help`。
 
 ---
 
 ## 报告怎么看
 
+- **体检报告（`check-*.md/.json`）**：只关注四项——健康率/慢块率/坏块率、三档结论
+  （健康 / 注意 / 建议尽快备份）、Top 5 受影响文件、下一步建议；不包含完整 scan 的坏块/聚类明细。
+  需要完整明细时，对同一目标跑 `scan` 抢救或检查。
 - **健康 / 慢块 / 坏块**：慢块是“读出来了但很慢”，仍是可读数据；坏块才是读不出来的区间。
 - **坏块/慢块区域**：把空间上相邻的坏块合并成“区域”，便于判断是“点状坏块”还是“成片塌陷”。
   4K 定点回扫后，原 512K 坏区被切碎为更精确的 4K 粒度坏块，区域数会上升，属正常现象。
@@ -432,7 +606,7 @@ A：技术上只读打开，但本项目不面向系统盘；请优先用于可�
 
 **一键修复（推荐）**：
 
-1. 打开 `resilientdisk-V1.2.0-win64.zip` 的解压目录，确认
+1. 打开 `resilientdisk-V1.3.0-win64.zip` 的解压目录，确认
    **`fix_drive_letter.bat` 与 `resilientdisk.exe` 在同一级目录**；
 2. 右键 `fix_drive_letter.bat` → **“以管理员身份运行”**（脚本会先检查权限，
    非管理员会直接提示并退出，不会执行任何清理）；
@@ -477,6 +651,27 @@ mountvol /R
 - 4Kn 设备代码已覆盖对齐与两种几何布局，但未在真实 4Kn 硬件上实测。
 
 ---
+
+## V1.3.0 变更
+
+- **体检 vs 抢救双模式**：新增只读体检 `check <盘符>`，单遍扫描、不跑 Pass 2 / inline surgical /
+  surgical，输出简化 Markdown + JSON 到 `ResilientDisk_Reports/check_<时间戳>/`，含
+  健康率/慢块率/坏块率、三档结论（健康 / 注意 / 建议尽快备份）、Top 5 受影响文件与下一步建议；
+  体检默认不建镜像，`--create-image <PATH>`（别名 `--make-image`）可同时建镜像；
+- **5 档模式预设 CLI 与 GUI 共用**（`resilientdisk/presets.py`）：快速体检、标准体检、
+  保守扫描（新增 `scan --conservative`：64K / 10s / 1500ms / 1s）、温柔抢救、极慢抢救（4K 起步）；
+  `scan --no-image` 可取消与 `--make-image` 同给的镜像；
+- **`resume` 无需记 scan_id**：无参数列出所有 `paused / device_lost / running` 未完成扫描
+  （scan_id、目标盘、文件系统、进度、最后活动时间、是否已建镜像）并交互选择；非 TTY 报错并提示
+  `resume <id>`；`resume --latest` 直接续传最近活动时间最新的未完成扫描；旧 `resume <id>` 行为不变；
+- **Tkinter GUI 向导为默认入口**：无参数运行 `resilientdisk` / 双击 exe 打开；设备下拉框、
+  5 档模式单选、“同时创建磁盘镜像”复选框（体检默认不勾可勾，抢救默认勾且不可取消）、
+  镜像路径输入框（默认 `ResilientDisk_Images/rescue_<时间戳>.img`）、开始/恢复上次/
+  高级参数折叠面板/退出；运行时简易进度窗口，完成后自动打开报告目录；无 tkinter 自动回退文本向导，
+  原文本向导保留为 `resilientdisk wizard`；打包仍 onedir、无新增第三方依赖；
+- **兼容性与测试**：CLI 全部保留、旧 DB 完全可用、无 schema 变更；不改 V1.1.0 三态健康判定、
+  强制逃逸、盘符纠正，不改 `surgical` / `verify`。新增 `tests/test_v130_features.py`（20 项），
+  全量 **289 项通过**；版本号 1.3.0，仅新增 `v1.3.0` 标签。
 
 ## V1.2.0 变更
 
@@ -559,7 +754,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（269 项）
+# 全量测试（289 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -567,8 +762,8 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.2.0-win64.zip
-Get-FileHash dist\resilientdisk-V1.2.0-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.3.0-win64.zip
+Get-FileHash dist\resilientdisk-V1.3.0-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在
@@ -589,5 +784,6 @@ Get-FileHash dist\resilientdisk-V1.2.0-win64.zip -Algorithm SHA256
 
 ---
 
-*ResilientDisk 是“抢救工具”，不是“数据恢复软件”。它不能保证把坏块变好，但能保证：
-在设备彻底死掉之前，把还能读到的字节按原位置、可复现地保存下来，并诚实地标注哪里没读到。*
+*ResilientDisk 是“只读体检 + 温柔抢救工具”，不是“数据恢复软件”。它不能保证把坏块变好，但能保证：
+健康时只读体检给出诚实的健康度判断；设备彻底死掉之前，把还能读到的字节按原位置、可复现地保存下来，
+并诚实地标注哪里没读到。*

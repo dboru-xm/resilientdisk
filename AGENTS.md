@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.2.0**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.3.0**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -15,12 +15,14 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
   的设备复位、以及可选的 `mountvol <盘符>: /D` 删除**挂载点**（V1.0.1 默认关闭，
   需 `--mountvol-reset`；V1.0.0 曾默认开启，实测只会让盘符消失）。
   V1.1.0 起 `mountvol /R`（只清失效挂载点）仅在安全模式自动执行，或 `--mountvol-scrub` 显式开启。
-- **先 CLI 后 GUI**：可视化是自包含 HTML（Canvas），Qt 桌面端未做。
+- **CLI 全保留，GUI 只是新增入口**：V1.3.0 起无参数默认 Tkinter GUI 向导（纯逻辑层
+  `gui.py` 顶层不导入 tkinter，可单测）；原文本向导保留为 `wizard`，无 tkinter 自动回退；
+  可视化仍是自包含 HTML（Canvas）。GUI 最终调用原 CLI 参数，不复制扫描逻辑。
 - **修改底层 IO 时不要动 `fs/` 解析逻辑**；反之亦然，分开验证。
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **269** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **289** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -36,6 +38,8 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
   `verify`（V1.2.0 镜像完整性自检：只读镜像文件，不打开物理设备）、
   `scan` 的 inline surgical（V1.2.0，默认关闭，仅失败块临时降级 4K）、
   `remap`（盘符漂移按 InstanceID/卷序列号纠正）为 V1.1.0 新增模块；
+  V1.3.0 新增 `presets`（CLI/GUI 共用 5 档预设）、`check`（只读体检/三档结论/简化 MD+JSON）、
+  `gui`（Tkinter 默认向导 + 可单测逻辑层）；
   `eventlog` 提供异步结构化日志（`logs/resilientdisk_*.log`），
   只记状态跃迁与关键异常。
 - 数据目录：`%LOCALAPPDATA%\ResilientDisk`（`--db` / `RESILIENTDISK_DATA` 可覆盖）。
@@ -72,6 +76,17 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
    冷却计入 `inline_surgical_cooldown_s`，不计入 `io_elapsed_s`。
 9. V1.2.0：`verify <id>` 只读镜像文件：SHA-256、元数据锚点抽检、先判坏后找回 4K
    非零抽检，结果写 `scans.verify_json`；`--image/--output/--sample-count`。
+10. V1.3.0：`check <盘符>`（`--quick` / `--create-image PATH` 别名 `--make-image`）只读单遍，
+    固定不跑 Pass 2 / inline surgical / surgical、不用历史黑名单；报告写
+    `ResilientDisk_Reports/check_<时间戳>/` 的简化 Markdown + JSON（健康率/慢块率/坏块率、
+    三档结论、Top 5 受影响文件、下一步建议）。三档：无坏块且慢块率<0.1%＝健康；
+    无坏块且 0.1%~1%＝注意；有坏块或慢块率>1%＝建议尽快备份。
+11. V1.3.0：`resume` 无参数列出 `paused/device_lost/running` 未完成扫描并交互选序号，
+    非 TTY 返回 2 并提示用 `resume <id>`/`--latest`；`resume --latest` 按最后活动时间
+    （updated_at，同时间 id）选最近未完成（忽略 done/aborted）；旧 `resume <id>` 不变。
+12. V1.3.0：模式预设 5 档见 README/DEVLOG 3.16；`scan --conservative`（64K/10s/1500ms/1s）
+    默认不建镜像；`scan --no-image` 与 `--make-image` 同给时取消镜像。抢救 GUI 默认勾选镜像
+    且不可取消。CLI/DB schema 不改；不改 V1.1.0 三态/强逃/纠正，不改 surgical/verify。
 
 ## 统计口径
 
@@ -95,7 +110,9 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 
 ```powershell
 cd "D:\ResilientDisk"
-python -m resilientdisk                 # 无参数：交互向导
+python -m resilientdisk                 # 无参数：V1.3.0 默认 Tkinter GUI 向导（无 tkinter 回退文本）
+python -m resilientdisk wizard          # 原文本交互向导
+python -m resilientdisk check E:        # V1.3.0 只读标准体检（--quick 快速；--create-image PATH 同时建镜像）
 python -m resilientdisk doctor
 python -m resilientdisk bind --volume G # 健康插入时捕获 InstanceID
 python -m resilientdisk scan --volume G --plan-only
@@ -107,8 +124,9 @@ python -m resilientdisk surgical 1 --offset-start 64M --offset-end 128M
 python -m resilientdisk surgical 1 --file "\DCIM\100.MOV"
 python -m resilientdisk scan --volume G --make-image D:\rescue\G.img --inline-surgical
 python -m resilientdisk verify 1
+python -m resilientdisk resume --latest   # 续传最近未完成（或 resume 无参交互选择）
 python -m unittest discover -s tests -t tests -v
-.\build_exe.bat                          # onedir + --noupx + version_info.txt
+.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.0 含 tkinter）
 ```
 
 ## 已知问题
@@ -124,11 +142,12 @@ python -m unittest discover -s tests -t tests -v
 
 ## 文档地图
 
-- `README.md`：面向用户的定位、最佳实践、命令、FAQ、V1.2.0 / V1.1.1 / V1.1.0 变更。
+- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.0 及历史变更。
 - `docs/DEVLOG.md`：架构、数据表、底层 API 踩坑、软复位原理、Known Issues、历史修复。
 - `docs/FIELD-TEST-2026-12-11.md`：真实濒死录音笔实测战报（131 次软复位/0 成功）。
 - `docs/PHASE1-2-ACCEPTANCE.md`：阶段一/二逐项验收对照（历史文档）。
-- `PROGRESS.md`：V1.2.0 / V1.1.1 / V1.1.0 修复记录、验证、构建产物、待办（SignPath）。
+- `PROGRESS.md`：V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
+- `docs/RELEASE_NOTES_V1.3.0.md`：V1.3.0 Release 说明（体检 vs 抢救、兼容性、验证、发布包）。
 - `docs/RELEASE_NOTES_V1.2.0.md`：V1.2.0 Release 说明（整合 V1.1.0 / V1.1.1 / V1.2.0）。
 - `docs/RELEASE_NOTES_V1.1.1.md`：V1.1.1 Release 说明。
 - `docs/RELEASE_NOTES_V1.1.0.md`：V1.1.0 Release 说明。

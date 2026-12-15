@@ -207,10 +207,11 @@ class TestWizard(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("输入已结束", out.getvalue())
 
-    def test_main_without_args_calls_wizard(self):
-        with mock.patch.object(cli, "cmd_wizard", return_value=0) as wizard:
+    def test_main_without_args_calls_gui(self):
+        # V1.3.0：无参数默认 GUI；原文本向导保留为 `resilientdisk wizard`。
+        with mock.patch.object(cli, "cmd_gui", return_value=0) as gui:
             self.assertEqual(cli.main([]), 0)
-        wizard.assert_called_once()
+        gui.assert_called_once()
 
 
 if __name__ == "__main__":

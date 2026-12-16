@@ -60,7 +60,8 @@ git ls-remote --heads --tags origin
 | `v1.2.0` | `63d4860` | 已推送 | inline surgical / verify / 三类找回 |
 | `v1.3.0` | `103628a` | 已补推（2026-12-15） | check / 5 档预设 / resume latest / Tk GUI |
 | `v1.3.1` | `dc74d9b` | 已推送（2026-12-15） | 两段式 4K 回收 + WinError 归一化 |
-| `v1.3.2` | 见 `git log -1` | 本版发布 | 健康检查诊断、access=0 CHECK_VERIFY 回退、离线复测、inline 节流 |
+| `v1.3.2` | 643b683（tag 对象 `3854c51`） | 已推送（2026-12-16） | 健康检查诊断、access=0 CHECK_VERIFY 回退、离线复测、inline 节流 |
+| `v1.3.3` | 见 `git log -1` / `git ls-remote --tags origin` | 本版发布 | check 逃逸节流误判修复、跨阈值必检、退出前最终健康确认、1110 诊断、体检报告已验证/未验证口径 |
 
 > 注：`docs/HANDOFF_NEXT_SESSION.md`、`PROGRESS.md` 仅记录交接与进度；标签的权威指向以 `git ls-remote --tags origin` 为准。
 

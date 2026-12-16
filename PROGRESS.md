@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
-> 更新时间：2026-12-15
-> 版本：**V1.3.2**
+> 更新时间：2026-12-16
+> 版本：**V1.3.3**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -17,9 +17,12 @@
 > `--inline-surgical` 4K 现场降级与 `--final-surgical` 结束后残余 4K 确认，并修复真实设备
 > `OSError.errno` → `ReadError.winerror` 归一化。**V1.3.2** 基于冻结版 V1.3.1 真机 scan #8
 > （整盘完成、final 4K 跑完，但 51 次 `[LOST]`/软复位、资源管理器未显示掉盘）复盘健康判定：
-> 补诊断字段、CHECK_VERIFY `access=0` 回退、首次离线 0.5s×2 复测、inline 块内健康检查节流；
-> **305 项测试通过**，已打包 `resilientdisk-V1.3.2-win64.zip`。发布标签流程见 `docs/RELEASE_WORKFLOW.md`：
-> `v1.3.0` / `v1.3.1` 已推 Gitee，`v1.3.2` 按该流程推送；旧 tag 不改写。
+> 补诊断字段、CHECK_VERIFY `access=0` 回退、首次离线 0.5s×2 复测、inline 块内健康检查节流。
+> **V1.3.3** 修复 V1.3.2 check 真机 scan #9“坏块后 20GB 全判坏”误判：失败串跨阈值必做健康检查
+> （不被 `health_min_interval_s` 节流吞掉）、逃逸探测全失败时退出前最终健康确认、离线
+> `device_lost`/退出 3、`ERROR_MEDIA_CHANGED(1110)` 诊断、体检报告区分已验证坏块与逃逸未验证跳过；
+> **316 项测试通过**，已打包 `resilientdisk-V1.3.3-win64.zip`。发布标签流程见 `docs/RELEASE_WORKFLOW.md`；
+> 旧 tag 不改写；真机复测前不宣称 V1.3.3 实盘通过。
 
 ## 一、状态总览
 
@@ -57,10 +60,97 @@
 | **V1.3.0**：README / DEVLOG 3.16 / RELEASE_NOTES_V1.3.0 / 版本 1.3.0 / PROGRESS | ✅ 完成 |
 | **V1.3.1**：抢救预设启用 `--inline-surgical` + `--final-surgical` 两段式 4K 回收 | ✅ 完成（已打包 `v1.3.1`） |
 | **V1.3.2**：健康判定修复（诊断字段 / CHECK_VERIFY access=0 回退 / 离线复测 / inline 节流） | ✅ 完成（已打包 `v1.3.2`） |
-| 自动化测试 | ✅ **305 项通过**（V1.3.1 的 296 + V1.3.2 新增 9） |
-| Gitee 标签推送 | ✅ v1.3.0 / v1.3.1 已补推（2026-12-15）；v1.3.2 按 `docs/RELEASE_WORKFLOW.md` 推送 |
+| **V1.3.3**：check 逃逸误判修复（跨阈值必检 / 退出前最终确认 / 1110 诊断 / 体检已验证与未验证口径） | ✅ 完成（已打包 `v1.3.3`） |
+| 自动化测试 | ✅ **316 项通过**（V1.3.2 的 305 + V1.3.3 新增 11） |
+| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.3` 按 `docs/RELEASE_WORKFLOW.md` 推送（提交与 tag 见零补三节） |
 | Gitee Release 附件 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零补三、V1.3.3：真机 check scan #9“坏块后 20GB 全判坏”复盘与逃逸误判修复（2026-12-16）
+
+### 1. 真机现场（V1.3.2 冻结版，只读证据未动）
+
+- 位置：`D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\`（V1.3.2 冻结版）；日志
+  `logs\resilientdisk_20261216_152910.log`（15 行）、报告
+  `ResilientDisk_Reports\check_20261216_152910\check-9-report.*`、DB
+  `%LOCALAPPDATA%\ResilientDisk\resilientdisk.db` 的 scan #9；
+- 结果：H: NTFS 31,004,295,168 B，97.58s，`status=done`；`healthy_bytes=scanned_bytes=8,664,657,920`、
+  `bad_bytes=22,339,637,248`、`escaped_bytes=22,336,491,520`、`escape_count=4`、`escape_probes=673`、
+  `forced_escapes=2`、`health_checks=3`、`health_online=3`、`health_offline=0`；报告坏块率 **72.053%**、
+  结论“建议尽快备份”；
+- 最后一条 bad_block：`8,679,337,984–31,004,295,168`（22,324,957,184 B，attempts=669，
+  error=逃逸模式跳过未逐 4K 验证）；真实 512K 失败仅 6 行；15:30:48 两次 1110 失败（streak=2<lost_after=3，
+  但 bad_streak>=escape_after=2）直接逃逸，669 次探测共 39ms，5s 健康节流吞掉跨阈值检查，
+  `_escape` 忽略 `_note_failure` 返回值走到区域末尾整段记坏；check 固定 `rescan_enabled=False` 无 Pass 2 纠正；
+- 同目录 K: scan #10（16:00 扫描，`device_lost`、退出 3、`auto_reset_*`、health 新诊断字段）是另一个盘
+  的真实掉盘案例，仅作 V1.3.2 诊断字段正面证据，**不是**本 bug 根因，旧证据不覆盖/不移动。
+
+### 2. 修复内容（V1.3.3）
+
+- `resilientdisk/scan.py`：新增 `ScanEngine._streak_health_checked` 与 `_reset_failure_streak()`；
+  成功读取清零失败串并置 False；同一串连续失败首次达到 `lost_after` 时即使距上次健康检查不足
+  `health_min_interval_s` 也必须真实检查一次，检查后置 True；同一串已检查在线后后续阈值仍按
+  interval 节流（不重新引入每坏 4K/每探针强检）。`_escape` 探测全失败、`_record_escape` 前若本轮有
+  探测失败则 `_note_failure(..., force_check=True)` 做最终健康确认：离线抛 `DeviceLost` 保存断点，
+  DB `device_lost`、CLI 退出 3，不记录尾部逃逸坏块；在线才记录逃逸区间并交 Pass 2；
+- `resilientdisk/readers.py`：`DEVICE_HARD_WINERRORS` 加入 1110（`ERROR_MEDIA_CHANGED`，触发即时
+  健康检查），不加入 `FATAL_WINERRORS`（瞬时可恢复，只有健康检查确认离线才熔断）；
+- `resilientdisk/eventlog.py`：`_WINERROR_NAMES` 增加 `1110: "ERROR_MEDIA_CHANGED"`；
+- `resilientdisk/check.py` / `cli.py`：体检 JSON 增 `verified_bad_bytes` / `escaped_unverified_bytes` /
+  `total_bad_bytes`（`rates` 同步）；`bad_percent` 分母改为已验证已检查字节
+  （健康 + 慢块 + 已验证坏块），逃逸未验证跳过字节单列且不计入坏块率；只含逃逸未验证不报“健康”
+  （保守“建议尽快备份”+ `verify_unverified_region`）；未完成（`device_lost`/`paused`/`aborted`）
+  结论固定“无法判断”+ `incomplete` 建议，Markdown/终端明示“坏块率（已验证）”“逃逸未验证跳过”
+  “不是已确认坏块”；
+- 兼容性：无 CLI 参数变化、无 DB schema 变更；在线逃逸/Pass 2、V1.1.0 三态强逃、V1.3.2 离线
+  0.5s×2 复测与 inline 节流语义全部保留；旧报告仍可读取（新增字段为附加口径）。
+
+### 3. 测试与文档
+
+- 新增 `tests/test_v133_check_escape.py` **11 项**：跨阈值必检不被近期检查节流吞掉、同一失败串检查在线后
+  仍节流、新失败串（读成功）跨阈值重新确认、快速失败离线逃逸 `DeviceLost`/不记尾部、1110 名称/硬错误/
+  非 fatal、1110 离线、在线全探针失败仍记录逃逸并跑 Pass 2 且 `health_calls=2`、体检报告已验证/逃逸
+  未验证分离、只含逃逸不报健康、未完成“无法判断”、check CLI 端到端退出 3/报告非 done；
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 316 tests — OK**
+  （日志 `tests\.tmp\full_v133.log`；原有 305 + 新增 11）；
+- 更新：`README.md`（版本/已知问题改为 V1.3.3 已修复待真机复测/check 口径/V1.3.3 变更）、
+  `docs/DEVLOG.md` 3.19、`docs/RELEASE_NOTES_V1.3.3.md`、`docs/HANDOFF_NEXT_SESSION.md`、
+  `AGENTS.md`、`docs/RELEASE_WORKFLOW.md`、版本号三处与 `tests/test_v110_features.py` 版本断言；
+- 说明：本版只经过合成/单元测试，**尚未在真机 H: 复测**；旧 V1.3.2 证据目录不动。
+
+### 4. 构建与发布（V1.3.3）
+
+- 构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`，含 tkinter/Tcl/Tk；
+  日志 `tests\.tmp\build_v133.log`）；
+
+| 项目 | 结果 |
+|---|---|
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,308,589 字节**，`FileVersion/ProductVersion=1.3.3.0` |
+| exe SHA256 | `C5E470FC755795B146F8A58A8D9E1890A42D536075ABBD207E231C4D9F8F1756` |
+| onedir 目录 | `dist\resilientdisk\`，**27,812,680 字节**，**953 个文件**（含 Tk/Tcl 与 `fix_drive_letter.bat`，无 logs/db） |
+| 发布包 | `dist\resilientdisk-V1.3.3-win64.zip`，**11,982,414 字节**，**954 条目 = 953 文件 + 1 目录条目** |
+| 发布包 SHA256 | `369CC109067F2C23ED2F3EC434E5258D4E189EF48E220677227CDC5A16FC08AF` |
+
+- 冻结版冒烟：`--version` → `ResilientDisk 1.3.3`；`--help` / `scan/check/resume/surgical --help`
+  退出码均 0；PE 版本 `FileVersion=1.3.3.0` / `ProductVersion=1.3.3.0`；
+  zip 解压到 `tests\.tmp\v133_extract`（953 文件、顶层 `_internal/fix_drive_letter.bat/LICENSE/README.md/
+  resilientdisk.exe`、exe SHA 一致、`--version` 0）；冻结版合成 2 MiB 健康镜像 `check` 退出 0、
+  `status=done/complete=true/结论=健康/bad=0/escaped_unverified=0`，输出 2 份体检报告；冻结版
+  `scan --gentle --final-surgical` 合成镜像退出 0、`status=done/bad_bytes=0`、镜像 SHA-256 与源一致；
+- 构建时清理 dist 旧 zip 属 release workflow 正常重建；旧发布证据目录
+  `D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\` 等未覆盖/未移动；
+- 提交/标签/推送：本会话按 `docs/RELEASE_WORKFLOW.md` 提交 `release: V1.3.3 - ...`、创建 annotated tag
+  `v1.3.3`、推送 `master` 与 `refs/tags/v1.3.3`；旧 tag `v1.3.0/v1.3.1/v1.3.2` 指向未动。Gitee Release
+  上传 zip 由用户执行/确认。
+
+### 5. 待办
+
+- **V1.3.3 尚未真机复测**：待用户确认 H: 设备状态后，在**新**目录/新 DB/新日志下复测 check（不要覆盖
+  `D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\` 现场证据）；预期逃逸快速失败且离线时
+  `status=device_lost`、退出 3、`escaped_bytes` 不为整段尾部、日志有 1110 名称、有 health_offline；
+  若设备在线逃逸仍应正常记录并（在 scan 模式）Pass 2 补扫；
+
+---
 
 ## 零补二、V1.3.2：冻结版 V1.3.1 真机 scan #8 复盘与健康判定修复（2026-12-15）
 

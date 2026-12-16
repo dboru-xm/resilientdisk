@@ -428,6 +428,12 @@ class ScanEngine:
         self._scan_start = 0
         self._last_good_offset: int | None = None
         self._consecutive_failures = 0
+        # V1.3.3：当前这串连续失败是否已经做过一次真实健康检查。
+        # 成功读取 / 新一轮失败会清零；健康检查后置 True。
+        # 作用：失败刚跨过 lost_after 阈值时，即使距上次检查不足
+        # health_min_interval_s 也强制检查一次（不能被节流吞掉）；
+        # 检查在线后，同一串失败内的后续阈值仍按 interval 节流，避免检查风暴。
+        self._streak_health_checked = False
         # 用 -inf 保证开机不足 health_min_interval_s 时第一次检查也能执行。
         self._last_health_check_at = float("-inf")
         self._bad_streak = 0
@@ -448,6 +454,11 @@ class ScanEngine:
         self._inline_current_offset = 0
 
     # ---- 读取 -----------------------------------------------------
+    def _reset_failure_streak(self) -> None:
+        """读成功：连续失败清零，并认为下一串失败尚未做过阈值检查。"""
+        self._consecutive_failures = 0
+        self._streak_health_checked = False
+
     def _cancel_reader(self) -> None:
         try:
             self.reader.cancel()
@@ -703,12 +714,18 @@ class ScanEngine:
         if not force_check and not (hard and hard_immediate) and streak < threshold:
             return "continue"
         # 时间节流：短时间内已经确认过设备状态，就不要反复打开卷。
+        # V1.3.3：但一串新的连续失败第一次达到 lost_after 阈值时，即使
+        # 上次健康检查还在 interval 内也必须真正检查一次；否则逃逸循环里
+        # 的快速失败会在 5s 节流窗口内跑完整段尾部而从未确认设备是否离线。
+        # 同一串失败已经检查过（_streak_health_checked=True）后，后续达到
+        # 阈值仍按 interval 节流，保持 V1.1.0/V1.3.2 的检查次数语义。
         interval = max(0.0, float(getattr(self.config, "health_min_interval_s", 5.0)))
         if (
             not force_check
             and not (hard and hard_immediate)
             and interval > 0
             and (time.monotonic() - self._last_health_check_at) < interval
+            and self._streak_health_checked
         ):
             return "continue"
         # 连续失败达到阈值（或设备级错误码）→ 强制健康检查。
@@ -717,6 +734,7 @@ class ScanEngine:
         verified = check.is_verified
         online = check.is_online
         self._consecutive_failures = 0
+        self._streak_health_checked = True
 
         if verified and online:
             # 设备在线：这是严重物理坏区，不是掉盘。立刻逃逸，绝不熔断。
@@ -852,19 +870,38 @@ class ScanEngine:
         pos = int(start)
         probes = 0
         last_update = time.monotonic()
+        last_winerror: int | None = None
+        last_target = int(start)
+
+        def finish_all_failed() -> int:
+            """逃逸探测全部失败、即将把剩余区间记为未验证坏区前的收尾。"""
+            # V1.3.3：不能只依赖阈值检查。只要本轮逃逸没有出现过成功探测，
+            # 退出前必须有一次真实的健康确认（即使期间检查过、但已隔了一段
+            # 快速失败，也要在记录前再确认一次），离线则熔断，绝不把整段
+            # 尾部当作未验证坏块记成 done。force_check 只做一次，不会按每个
+            # 探测反复打开卷。
+            if probes > 0:
+                self._note_failure(
+                    last_target,
+                    last_winerror,
+                    stats,
+                    hard_immediate=False,
+                    force_check=True,
+                )
+            self._record_escape(start, region.end, probes, begin, region, region_index, stats)
+            return region.end
 
         while pos < region.end:
             if self.control.stopped:
                 raise ScanStopped()
             target = min(pos + step, region.end)
             if target >= region.end:
-                self._record_escape(start, region.end, probes, begin, region, region_index, stats)
-                return region.end
+                return finish_all_failed()
             probe_len = min(probe_size, region.end - target)
             if probe_len <= 0:
-                self._record_escape(start, region.end, probes, begin, region, region_index, stats)
-                return region.end
+                return finish_all_failed()
             data, duration_ms, winerror = self._read_probe(target, probe_len)
+            last_target = target
             # 每次跳跃试探后强制冷却；若此时被中断，本次试探不计入断点，
             # 续传会从逃逸起点重新开始，避免重复记录。
             self._cooldown()
@@ -874,7 +911,7 @@ class ScanEngine:
                 self._record_escape(start, target, probes, begin, region, region_index, stats)
                 self._account_probe(target, probe_len, duration_ms, region, region_index, stats, data)
                 self._last_good_offset = target
-                self._consecutive_failures = 0
+                self._reset_failure_streak()
                 return target + probe_len
             # 逃逸过程中探测失败属于预期（还在坏区内）；真正的掉线仍会在这里
             # 熔断。反复打开卷的代价由 _note_failure 里的 5 秒时间节流兜住。
@@ -882,6 +919,7 @@ class ScanEngine:
                 target, winerror, stats,
                 hard_immediate=False,
             )
+            last_winerror = winerror
             # 长距离逃逸时每秒刷新一次进度/ETA（跳过字节计入“已处理”）。
             now = time.monotonic()
             if now - last_update >= 1.0 and self._active_plan is not None:
@@ -894,8 +932,8 @@ class ScanEngine:
             pos = target
             step = min(step * 2, max_step)
 
-        self._record_escape(start, region.end, probes, begin, region, region_index, stats)
-        return region.end
+        # 理论上 while 内已经返回；保留兜底也走同样的“退出前健康确认”。
+        return finish_all_failed()
 
     def _account_probe(
         self,
@@ -1060,7 +1098,7 @@ class ScanEngine:
                 stats["retries"] = int(stats.get("retries", 0)) + (result.attempts - 1)
                 read_ok = result.data is not None
                 if read_ok:
-                    self._consecutive_failures = 0
+                    self._reset_failure_streak()
                     self._last_good_offset = pos
                     if self.image is not None:
                         self.image.write(pos, result.data)
@@ -1162,7 +1200,7 @@ class ScanEngine:
                 pos = block_end
                 self._inline_current_offset = pos
             clear_inline_resume_state()
-            self._consecutive_failures = 0
+            self._reset_failure_streak()
             self._bad_streak = 0
             done_bytes = int(stats.get("scanned_bytes", 0)) + int(stats.get("bad_bytes", 0))
             eventlog.info(
@@ -1236,7 +1274,7 @@ class ScanEngine:
                         stats["blocks"] = int(stats["blocks"]) + 1
                         stats["retries"] = int(stats["retries"]) + (result.attempts - 1)
                         if result.state in ("healthy", "slow"):
-                            self._consecutive_failures = 0
+                            self._reset_failure_streak()
                             self._bad_streak = 0
                             self._inline_block_streak = 0
                             self._last_good_offset = pos
@@ -1511,7 +1549,7 @@ class ScanEngine:
                         pos, length, timeout_s=timeout, retries=retries
                     )
                     if result.state in ("healthy", "slow"):
-                        self._consecutive_failures = 0
+                        self._reset_failure_streak()
                         self._last_good_offset = pos
                         stats["rescued_bytes"] = int(stats["rescued_bytes"]) + length
                         recovered += length

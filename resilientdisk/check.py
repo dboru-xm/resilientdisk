@@ -16,6 +16,7 @@ from .util import IntervalSet, human_size, now_iso, to_json
 CONCLUSION_HEALTHY = "健康"
 CONCLUSION_ATTENTION = "注意"
 CONCLUSION_BACKUP = "建议尽快备份"
+CONCLUSION_UNKNOWN = "无法判断"
 
 # 阈值以“已检查字节”为分母：slow_rate < 0.1% 健康；0.1% <= slow_rate <= 1% 注意；
 # bad_bytes > 0 或 slow_rate > 1% 建议尽快备份。
@@ -45,6 +46,37 @@ NEXT_STEPS = {
             "用温柔抢救做镜像（scan --gentle --make-image PATH），保留底层原始结构",
         ],
     },
+}
+
+# V1.3.3：未完成（设备掉线/暂停/中止）与“有逃逸未验证区间”的下一步建议。
+INCOMPLETE_NEXT_STEP = {
+    "key": "incomplete",
+    "title": "检查未完成，无法判断",
+    "advice": (
+        "本次体检未完整完成（设备掉线、暂停或中止）；已读到的数据只覆盖已完成部分，"
+        "不能据此判断整盘健康。请确认设备连接与状态后重新运行 resilientdisk check；"
+        "未完成记录可用 resume <id> 查看断点。"
+    ),
+    "actions": [
+        "确认设备连接/状态后重新运行体检",
+        "不要写源设备；重要数据先备份",
+        "未完成记录可用 resume <id> 查看断点",
+    ],
+}
+
+UNVERIFIED_NEXT_STEP = {
+    "key": "verify_unverified_region",
+    "title": "存在逃逸未验证区域，建议尽快备份并复查",
+    "advice": (
+        "本次体检有逃逸跳过、未逐 4K 验证的区间；它们不计入已验证坏块率，"
+        "但也不等于健康。请先备份能读出的重要数据，并在设备状态允许时"
+        "重新运行体检或做 4K 补扫确认。"
+    ),
+    "actions": [
+        "先备份重要数据",
+        "重新运行 resilientdisk check 复查逃逸区间",
+        "不要格式化、不要 chkdsk /f、不要写源设备",
+    ],
 }
 
 
@@ -173,21 +205,40 @@ def build_check_report(store, scan_id: int, preset_key: str | None = None) -> di
     stats = json.loads(row["stats_json"] or "{}")
     healthy = int(stats.get("healthy_bytes") or 0)
     slow = int(stats.get("slow_bytes") or 0)
-    bad = int(stats.get("bad_bytes") or 0)
-    rates = calculate_rates(healthy, slow, bad)
-    conclusion = classify_check(healthy, slow, bad)
-    next_step = NEXT_STEPS.get(
-        conclusion,
-        {
-            "key": "incomplete",
-            "title": "检查未完成，无法判断",
-            "advice": "本次体检没有取得可判断的已检查字节，请重新运行体检。",
-            "actions": ["确认设备已连接，并重新运行 resilientdisk check"],
-        },
+    total_bad = max(0, int(stats.get("bad_bytes") or 0))
+    # V1.3.3：stats.bad_bytes 在逃逸时会把“未逐 4K 验证的跳过区间”一并计入
+    # （escaped_bytes 是它的子集）。体检固定关闭 Pass 2，不能把这部分当成
+    # 已验证坏块：这里把它单列为逃逸未验证字节，不计入已检查字节/坏块率。
+    escaped_unverified = max(
+        0, min(total_bad, int(stats.get("escaped_bytes") or 0))
     )
+    bad = max(0, total_bad - escaped_unverified)
+    rates = calculate_rates(healthy, slow, bad)
+    rates["verified_bad_bytes"] = bad
+    rates["escaped_unverified_bytes"] = escaped_unverified
+    complete = row["status"] == "done" and rates["checked_bytes"] > 0
+    if not complete:
+        # 未完成：不能因为只读到的前缀是健康就报“健康”，也不能把中断的
+        # 已读数据当作整盘结论。
+        conclusion = CONCLUSION_UNKNOWN
+        next_step = INCOMPLETE_NEXT_STEP
+    else:
+        conclusion = classify_check(healthy, slow, bad)
+        if escaped_unverified > 0 and conclusion != CONCLUSION_BACKUP:
+            # 有未验证区间时不能报“健康/注意”；保守按需要备份处理，但
+            # 报告与 JSON 会明确区分它不是已确认坏块。
+            conclusion = CONCLUSION_BACKUP
+        if (
+            conclusion == CONCLUSION_BACKUP
+            and escaped_unverified > 0
+            and bad == 0
+            and rates["slow_rate"] <= ATTENTION_SLOW_RATE_LTE
+        ):
+            next_step = UNVERIFIED_NEXT_STEP
+        else:
+            next_step = NEXT_STEPS[conclusion]
     preset = _preset_for_scan(row, preset_key)
     top_files = _top_affected_files(store, scan_id, limit=5)
-    complete = row["status"] == "done" and rates["checked_bytes"] > 0
     report = {
         "report_type": "check",
         "tool": {
@@ -215,6 +266,9 @@ def build_check_report(store, scan_id: int, preset_key: str | None = None) -> di
         },
         "complete": bool(complete),
         "conclusion": conclusion,
+        "verified_bad_bytes": bad,
+        "escaped_unverified_bytes": escaped_unverified,
+        "total_bad_bytes": total_bad,
         "rates": rates,
         "thresholds": {
             "healthy_slow_rate_lt": HEALTHY_SLOW_RATE_LT,
@@ -230,7 +284,8 @@ def build_check_report(store, scan_id: int, preset_key: str | None = None) -> di
         ),
         "notes": [
             "本报告是单遍只读体检的简化结论，不运行 Pass 2、inline surgical 或 surgical。",
-            "健康率/慢块率/坏块率的分母是已检查字节（健康 + 慢块 + 坏块）；不同模式块大小、超时与慢块阈值不同。",
+            "健康率/慢块率/坏块率的分母是已验证已检查字节（健康 + 慢块 + 已验证坏块）；不同模式块大小、超时与慢块阈值不同。",
+            "逃逸未验证跳过字节不计入已检查字节与坏块率，也不是已确认坏块；只有设备在线时才可能产生逃逸区间，建议复查或做 4K 补扫确认。",
             "慢块仍可读；坏块字节为 0 时仍可能因慢块率超过 1% 而建议尽快备份。",
             "体检不是数据恢复证明；重要数据请先备份，任何情况下都不要写源设备或运行 chkdsk /f。",
         ],
@@ -261,8 +316,10 @@ def render_check_markdown(report: dict) -> str:
         f"- 结论：**{report['conclusion']}**",
         f"- 目标：`{scan['target']}`（{scan['fs_type'] or '未知文件系统'} / {human_size(scan['total_bytes'])}）",
         f"- 体检模式：{mode['label']}（`{mode['key']}`）",
-        f"- 状态：{scan['status']} / 已检查 {human_size(rates['checked_bytes'])}"
+        f"- 状态：{scan['status']} / 已检查（已验证） {human_size(rates['checked_bytes'])}"
         + ("" if report["complete"] else " / ⚠️ 体检未完整完成，结论仅供参考"),
+        f"- 逃逸未验证跳过：{human_size(report['escaped_unverified_bytes'])}"
+        "（不计入已检查字节与坏块率，也不是已确认坏块）",
         f"- 开始/结束：{scan['started_at']} → {scan['finished_at'] or '未完成'}",
         "",
         "## 检查指标",
@@ -271,9 +328,11 @@ def render_check_markdown(report: dict) -> str:
         "|---|---|---|",
         f"| 健康率 | {rates['healthy_percent']:.3f}% | {human_size(rates['healthy_bytes'])} |",
         f"| 慢块率 | {rates['slow_percent']:.3f}% | {human_size(rates['slow_bytes'])} |",
-        f"| 坏块率 | {rates['bad_percent']:.3f}% | {human_size(rates['bad_bytes'])} |",
+        f"| 坏块率（已验证） | {rates['bad_percent']:.3f}% | {human_size(rates['bad_bytes'])} |",
+        f"| 逃逸未验证跳过（不计入比例） | — | {human_size(report['escaped_unverified_bytes'])} |",
         "",
-        "> 比例分母为已检查字节（健康 + 慢块 + 坏块）。",
+        "> 比例分母为已验证已检查字节（健康 + 慢块 + 已验证坏块）；"
+        "逃逸未验证跳过字节不计入，也不等于已确认坏块。",
         "",
         "## 结论与下一步",
         "",
@@ -282,6 +341,12 @@ def render_check_markdown(report: dict) -> str:
         step["advice"],
         "",
     ]
+    if report["escaped_unverified_bytes"] > 0:
+        lines += [
+            f"> ⚠️ 本次有 {human_size(report['escaped_unverified_bytes'])} 逃逸跳过、"
+            "未逐 4K 验证：它们不是已确认坏块，也不计入坏块率；请复查确认。",
+            "",
+        ]
     lines += [f"- {action}" for action in step["actions"]]
     lines += ["", "## Top 5 受影响文件", ""]
     if report["top_files"]:
@@ -329,6 +394,9 @@ __all__ = [
     "CONCLUSION_HEALTHY",
     "CONCLUSION_ATTENTION",
     "CONCLUSION_BACKUP",
+    "CONCLUSION_UNKNOWN",
+    "INCOMPLETE_NEXT_STEP",
+    "UNVERIFIED_NEXT_STEP",
     "HEALTHY_SLOW_RATE_LT",
     "ATTENTION_SLOW_RATE_LTE",
     "NEXT_STEPS",

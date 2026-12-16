@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.3.2**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.3.3**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -22,7 +22,7 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **305** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **316** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -111,6 +111,16 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
     ScanEngine 与 SurgicalRunner 共用它；inline 块内坏 4K 不再 `hard_immediate=True` 每次强检，
     改为 `lost_after` 连续失败阈值 + `health_min_interval_s` 节流。无 DB schema 变更；
     新增 `tests/test_v132_health.py` 9 项，全量 **305** 项通过。DEVLOG 3.18。
+15. V1.3.3（修复 check H: scan #9“坏块后 20GB 全判坏”误判）：`_note_failure` 增加失败串状态
+    `_streak_health_checked`：新的连续失败串第一次达到 `lost_after` 时必须真实健康检查（不被
+    `health_min_interval_s` 节流吞掉）；同一串已检查在线后，后续阈值仍按 interval 节流；读成功用
+    `_reset_failure_streak()` 清零。`_escape` 探测全失败、记录区间前再 `force_check=True` 做一次
+    最终健康确认（离线抛 `DeviceLost`，DB `device_lost`、退出 3，不记尾部坏块），在线仍记录逃逸区间
+    并交 Pass 2。`eventlog` 增 `1110: ERROR_MEDIA_CHANGED`；`DEVICE_HARD_WINERRORS` 加入 1110
+    触发即时健康检查，但不加入 `FATAL_WINERRORS`。check 报告 JSON/MD 区分 `verified_bad_bytes`
+    （已验证坏块）与 `escaped_unverified_bytes`（逃逸未验证跳过，不计入坏块率），只含逃逸未验证时
+    不报健康，未完成结论固定“无法判断”。无 CLI 参数/DB schema 变更；新增
+    `tests/test_v133_check_escape.py` 11 项，全量 **316** 项通过。DEVLOG 3.19。
 
 ## 统计口径
 
@@ -151,7 +161,7 @@ python -m resilientdisk scan --volume G --gentle --make-image D:\rescue\G.img --
 python -m resilientdisk verify 1
 python -m resilientdisk resume --latest   # 续传最近未完成（或 resume 无参交互选择）
 python -m unittest discover -s tests -t tests -v
-.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.2 含 tkinter）
+.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.3 含 tkinter）
 ```
 
 ## 已知问题
@@ -162,7 +172,8 @@ python -m unittest discover -s tests -t tests -v
   但只接受唯一命中；找不到或出现歧义时仍需人工在磁盘管理确认。
 - 逃逸模式会把坏区边界外最多一个跳跃步长保守标记为坏块，第二轮 4K 补扫会修正。
 - 4Kn 设备未实机验证；代码已覆盖对齐与两种几何布局。
-- V1.3.2 起 inline 块内失败 4K 不再每个都立即健康检查（改为连续失败阈值 + 5s 节流），首次判
+- V1.3.3 已用合成/单元测试修复 check 逃逸节流误判（跨阈值必检 + 逃逸退出前最终健康确认）；
+  真机复测前不宣称实盘通过。V1.3.2 起 inline 块内失败 4K 不再每个都立即健康检查（改为连续失败阈值 + 5s 节流），首次判
   离线后有 0.5s 复测（最多 2 次）；但仍无法排除极端设备触发软复位。`pnputil` 返回 50/3010 时
   需要手动拔插或重启 Windows；不想承担可用旧命令 `scan --gentle --make-image PATH`
   （不带 `--inline-surgical --final-surgical`）。
@@ -171,12 +182,13 @@ python -m unittest discover -s tests -t tests -v
 
 ## 文档地图
 
-- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.2 及历史变更。
+- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.3 及历史变更。
 - `docs/DEVLOG.md`：架构、数据表、底层 API 踩坑、软复位原理、Known Issues、历史修复。
 - `docs/FIELD-TEST-2026-12-11.md`：真实濒死录音笔实测战报（131 次软复位/0 成功）。
 - `docs/PHASE1-2-ACCEPTANCE.md`：阶段一/二逐项验收对照（历史文档）。
-- `PROGRESS.md`：V1.3.2 / V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
+- `PROGRESS.md`：V1.3.3 / V1.3.2 / V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
 - `docs/RELEASE_WORKFLOW.md`：版本 tag 与发布流程（tag 不可变、交付即推、展示层合并小版本）。
+- `docs/RELEASE_NOTES_V1.3.3.md`：V1.3.3 Release 说明（check 逃逸误判修复、测试、发布包）。
 - `docs/RELEASE_NOTES_V1.3.2.md`：V1.3.2 Release 说明（健康判定修复、真实 scan #8 复盘、发布包）。
 - `docs/RELEASE_NOTES_V1.3.1.md`：V1.3.1 Release 说明（两段式 4K 回收、真实设备验证范围、风险、发布包）。
 - `docs/RELEASE_NOTES_V1.3.0.md`：V1.3.0 Release 说明（体检 vs 抢救、兼容性、验证、发布包）。

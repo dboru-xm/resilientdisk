@@ -676,9 +676,17 @@ def _print_check_summary(report: dict, outputs: dict[str, Path] | None = None) -
     print(
         f"  健康率 {rates['healthy_percent']:.3f}% / "
         f"慢块率 {rates['slow_percent']:.3f}% / "
-        f"坏块率 {rates['bad_percent']:.3f}%"
-        f"（已检查 {human_size(rates['checked_bytes'])}）"
+        f"坏块率（已验证） {rates['bad_percent']:.3f}%"
+        f"（已验证已检查 {human_size(rates['checked_bytes'])}）"
     )
+    escaped = int(report.get("escaped_unverified_bytes") or 0)
+    if escaped > 0:
+        print(
+            f"  ⚠️ 逃逸未验证跳过 {human_size(escaped)}"
+            "（不计入已检查字节与坏块率，也不是已确认坏块；请复查）"
+        )
+    if not report.get("complete"):
+        print("  ⚠️ 体检未完整完成（设备掉线/暂停/中止），结论仅供参考，请重新运行体检")
     print(f"  下一步: {report['next_step']['advice']}")
     if report["top_files"]:
         print("  受影响文件 Top 5:")

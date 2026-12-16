@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.3.2**（2026-12-15）。
+> 当前版本：**V1.3.3**（2026-12-16）。
 
 ---
 
@@ -38,6 +38,7 @@
 | 续传易用（V1.3.0） | 不用记 scan_id | ✅ `resume` 无参数列出未完成扫描并交互选择；`resume --latest`；旧 `resume <id>` 不变 |
 | 两段式 4K 回收（V1.3.1） | 温柔抢救预设现场 inline + 结束后残余 4K | ✅ `--inline-surgical` + `--final-surgical`；真实设备只验证到 inline，final 阶段由合成介质端到端测试覆盖 |
 | 健康判定修复（V1.3.2） | 实测 scan #8 的 51 次 `[LOST]` 复盘 | ✅ `HealthCheck` 诊断字段、CHECK_VERIFY `access=0` 回退、离线 0.5s×2 复测、inline 块内健康检查节流 |
+| check 逃逸修复（V1.3.3） | 实测 check scan #9 的“坏块后 20GB 全判坏”复盘 | ✅ 失败串跨阈值必做健康检查、逃逸退出前最终健康确认、1110 诊断、体检报告已验证/逃逸未验证分离；待真机复测 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -47,6 +48,16 @@
 
 ### 1.2 版本历史
 
+- **V1.3.3（2026-12-16）**：修复 V1.3.2 `check` 实测 scan #9（H: NTFS 31,004,295,168 B）的
+  “坏块后 20GB 全判坏”误判：两次 1110 失败后进入逃逸，探测 39ms 内 669 次快速失败，
+  `health_min_interval_s=5s` 节流吞掉跨阈值健康检查，`_escape` 忽略返回值一直跳到区域末尾，
+  把 22,324,957,184 B 记成未验证坏块并 `done`。修复：失败串状态 `_streak_health_checked`
+  使新失败串跨过 `lost_after` 必须真实检查（同一串检查在线后仍按 interval 节流）；
+  `_escape` 探测全失败、记录区间前再 `force_check=True` 最终确认；离线 `DeviceLost`/
+  `device_lost`/退出 3；`eventlog` 增加 1110 名称，1110 加入 `DEVICE_HARD_WINERRORS` 但不加入
+  `FATAL_WINERRORS`；check 报告区分 `verified_bad_bytes` 与 `escaped_unverified_bytes`，未完成结论
+  “无法判断”。新增 11 项测试，总计 **316** 项；重新打包 `resilientdisk-V1.3.3-win64.zip`；
+  只经过合成/单元验证，真机复测前不宣称实盘通过。
 - **V1.3.2（2026-12-15）**：实测 scan #8（整盘完成、final 4K 跑完）后修复健康判定：未拔盘但
   CHECK_VERIFY 与单次 LBA 0 探活失败会被判离线并反复 pnputil 软复位（51 次）。新增
   `HealthCheck` 诊断字段并区分“盘符仍在但 IO 无响应”与“盘符消失”；`check_volume_ready`
@@ -815,6 +826,71 @@ scan #7（H:，NTFS，31,004,295,168 B）真实跑完 V1.3.0 温柔抢救后，�
 - 同步更新 `tests/test_health_rescan.py` 两处精确 `health_calls` 断言为 `1 + OFFLINE_CONFIRM_RETRIES`；
 - 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 305 tests — OK**（原有 296 + 新增 9）。
 - 说明：本版修复只经过合成/单元测试，**尚未在真实 H: 盘上复测**（真机结果与后续记录见 `PROGRESS.md`）。
+
+### 3.19 V1.3.3：实测 check scan #9“坏块后 20GB 全判坏”复盘与逃逸健康判定修复
+
+#### 现场（V1.3.2 冻结版，check H: 标准体检，NTFS 31,004,295,168 B）
+
+- 报告：`D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\ResilientDisk_Reports\check_20261216_152910\check-9-report.*`；
+  日志：`logs\resilientdisk_20261216_152910.log`；DB `%LOCALAPPDATA%\ResilientDisk` 的 scan #9；
+- 结果：`status=done`、`elapsed_s=97.58`、`scanned_bytes=healthy_bytes=8,664,657,920`、
+  `bad_bytes=22,339,637,248`、`escaped_bytes=22,336,491,520`、`escape_count=4`、
+  `escape_probes=673`、`forced_escapes=2`、`health_checks=3`、`health_online=3`、
+  `health_offline=0`；报告坏块率 **72.053%**、结论“建议尽快备份”（真实已验证失败仅 6 个 512K 块）；
+- 最后一条 bad_block 行：`8,679,337,984–31,004,295,168`，22,324,957,184 B，`attempts=669`，
+  error=`逃逸模式跳过：该区间未逐 4K 验证（坏区边界为保守估计）`；
+- 时间线：`15:30:45.316` 在线健康检查 → `15:30:46.957` 最后一次 `[BAD_REGION]`（1117，在线）→
+  `15:30:48.306` 连续两次 512K 失败均为 `WinError 1110`（streak=2 < lost_after=3，未健康检查；
+  bad_streak>=escape_after=2 直接逃逸）→ `15:30:48.346` 逃逸 669 probes / 39ms 整段记坏 →
+  `15:30:48.348` `[END] status=done exit_code=0`；此后无任何 `[BAD_REGION]/[LOST]`，health_checks 停在 3。
+
+#### 根因链
+
+1. check 参数 `escape_after=2 < lost_after=3`，两次 512K 失败已满足逃逸，但 streak 未到掉盘阈值；
+2. `_note_failure` 中 `health_min_interval_s=5s` 节流命中（1.4s 前刚检查在线）直接返回 `"continue"`，
+   既不健康检查也不重置 streak；`_escape` 忽略返回值，继续快速探测；
+3. 669 次探测共享 39ms，永远走不出 5s 窗口；`_escape` 跑到区域末尾直接把整段记为未验证 bad；
+4. check 固定 `rescan_enabled=False`，没有 Pass 2 纠正；报告把 escaped 计入 bad/已检查字节，
+   得出“已检查 28.9GB、坏块率 72%”的误导性 done 报告；
+5. 1110 不在 `DEVICE_HARD_WINERRORS`/`eventlog._WINERROR_NAMES`，只走普通阈值路径且日志名为空。
+
+#### V1.3.3 修复
+
+1. `scan.ScanEngine` 新增 `_streak_health_checked` 与 `_reset_failure_streak()`：
+   - 任一块/probe 读成功清零失败串并置 `_streak_health_checked=False`；
+   - 同一串失败第一次达到 `lost_after`（或硬错误立即检查）时，即使距上次健康检查不足
+     `health_min_interval_s` 也执行真实健康检查；检查后置 True；同一串失败后续再达到阈值仍按
+     interval 节流，避免 V1.3.2 已修的检查风暴回退；
+2. `_escape` 探测全部失败、准备 `_record_escape(start, region.end)` 前，若本轮有探测失败则
+   `_note_failure(..., force_check=True)` 做最终健康确认：离线抛 `DeviceLost`（保存断点、DB
+   `device_lost`、CLI 退出 3），绝不把整段尾部记 bad；在线才记录逃逸区间并交 Pass 2；
+3. `readers.DEVICE_HARD_WINERRORS` 加入 1110（触发即时健康检查），不加入 `FATAL_WINERRORS`
+   （1110 可为瞬时媒体变化）；`eventlog._WINERROR_NAMES[1110] = "ERROR_MEDIA_CHANGED"`；
+4. `check.build_check_report` 计算 `total_bad_bytes`、`verified_bad_bytes = total_bad - escaped_unverified`、
+   `escaped_unverified_bytes = min(total_bad, escaped_bytes)`；`rates.bad_bytes/checked_bytes/bad_percent`
+   使用已验证坏块（健康+慢块+已验证坏块为分母），逃逸未验证单列不计比例；只含逃逸未验证不再报“健康”
+   （保守建议备份并给 `verify_unverified_region`）；未完成（非 done 或 0 已检查）结论固定“无法判断”
+   + `incomplete` 建议。Markdown/CLI 明示“坏块率（已验证）”“逃逸未验证跳过”“不是已确认坏块”；
+5. 兼容性：无 CLI 参数变化、无 DB schema 变更；新增 JSON 字段有清晰默认口径；在线逃逸/Pass 2、
+   V1.1.0 三态强制逃逸、V1.3.2 离线 0.5s×2 复测语义保留。
+
+#### 测试（新增 `tests/test_v133_check_escape.py` 11 项）
+
+- 跨阈值必检：上次检查在 interval 内（1s 前）但新失败串到 `lost_after=3` → 仍真实检查，离线抛
+  `DeviceLost`、`health_offline=1`、health_calls=`1+OFFLINE_CONFIRM_RETRIES`；
+- 同一失败串检查在线后，后续 3 次失败仍返回 `continue` 且 `health_calls=1`（节流不回退）；
+- 新失败串（`_reset_failure_streak` 模拟读成功）跨阈值会再次检查（`health_calls=2`）；
+- 快速失败（非 hard 23 / 1110）离线逃逸：`status=device_lost`、`escaped_bytes=0`、`bad_bytes<4MB`、
+  `health_offline>=1`、断点停在逃逸起点前；1110 名称/硬错误/非 fatal 断言；
+- 在线逃逸全探针失败：仍 `done`、`escaped_bytes>0`、`health_online>=1`、`rescan_complete=true`，
+  `health_calls=2`（阈值检查 + 退出前最终确认，非每探针）；
+- 体检报告：`bad_bytes=20,000/escaped=18,000` → verified 2,000、checked 902,000、bad_rate=2000/902000；
+  MD/JSON 含“坏块率（已验证）”“逃逸未验证跳过”“不是已确认坏块”；只含逃逸未验证不报健康；
+  `device_lost` 未完成报告 `complete=false/conclusion=无法判断`；
+- check CLI 端到端（monkeypatch `_open_target` 返回合成故障 reader）：退出码 3、DB `device_lost`、
+  `escaped_bytes=0`、无逃逸坏块行、stdout“结论: 无法判断”、报告 `complete=false`/`status=device_lost`。
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 316 tests — OK**（305 + 11）。
+- 说明：只经过合成/单元验证，**尚未在真机 H: 复测**（真机证据保持 V1.3.2 旧目录不动）。
 
 ---
 

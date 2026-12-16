@@ -1,8 +1,8 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.3.2**（健康检查诊断与判定修复：区分盘符消失与盘符仍在的 IO 无响应、
-CHECK_VERIFY `access=0` 回退、离线短退避复测、inline 块内健康检查节流）
+当前版本：**V1.3.3**（check 逃逸误判修复：跨阈值健康检查不再被节流吞掉、逃逸退出前最终健康确认、
+`ERROR_MEDIA_CHANGED(1110)` 诊断、体检报告区分已验证坏块与逃逸未验证跳过）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -41,6 +41,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
 - [边界与忠告](#边界与忠告)
+- [V1.3.3 变更](#v133-变更)
 - [V1.3.2 变更](#v132-变更)
 - [V1.3.1 变更](#v131-变更)
 - [V1.3.0 变更](#v130-变更)
@@ -120,7 +121,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.3.2-win64.zip`，解压到**非源盘**目录
+1. 从 Releases 下载 `resilientdisk-V1.3.3-win64.zip`，解压到**非源盘**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
 3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
@@ -270,8 +271,11 @@ resilientdisk check E: --help
   - `check-<scan_id>-report.md`（人读）
   - `check-<scan_id>-report.json`（机器读）
   - 不生成 `report.html`、完整 scan CSV/JSON/MD。
-- 报告内容：**健康率 / 慢块率 / 坏块率**（以已检查字节为分母）、三档结论、
+- 报告内容：**健康率 / 慢块率 / 坏块率（已验证）**、三档结论、
   **Top 5 受影响文件**（坏块 + 慢块命中字节排序）、建议下一步。
+  V1.3.3 起，比例分母是**已验证已检查字节**（健康 + 慢块 + 已验证坏块）；
+  逃逸跳过、未逐 4K 验证的字节单列为 `escaped_unverified_bytes`，**不计入坏块率，
+  也不是已确认坏块**。未完成（设备掉线/暂停/中止）时结论为“无法判断”，不会以健康收尾。
 
 | 结论 | 判定（体检完成后） | 建议下一步 |
 |---|---|---|
@@ -283,12 +287,14 @@ resilientdisk check E: --help
 > 不能替代抢救镜像，也不是“数据恢复率”的承诺。若体检中途掉盘/被中断，报告会标注未完整完成，
 > 可用 `resume --latest` 继续。
 
-> **已知问题（V1.3.2，待 V1.3.3 修复）**：`check` 模式遇到坏块后可能触发逃逸；如果设备在逃逸探测期间
-> 快速返回设备级错误且健康检查被 `health_min_interval_s` 节流，可能把后续大段未逐块验证的区间计入
-> “坏块”。2026-12-16 真机 `check #9` 已复现：约 8.07 GB 后设备开始返回 `ERROR_MEDIA_CHANGED`，
-> 报告把后 20.8 GB 全标成坏块（实际只验证到 8.68 GB 附近，后 22.3 GB 是未验证的逃逸区间）。
-> 修复前 `check` 的坏块率/三档结论只作初筛参考；怀疑异常时请用温柔抢救/完整扫描复核，并保留日志。
-> 该问题的上下文见 `docs/HANDOFF_NEXT_SESSION.md`。
+> **V1.3.3 已修复（合成/单元测试验证，待真机复测）**：V1.3.2 的 `check` 模式遇到坏块后触发逃逸时，
+> 若逃逸探测快速失败且健康检查被 `health_min_interval_s` 节流吞掉，会把后续大段未逐块验证的区间计入
+> “坏块”并以 `done` 结束。2026-12-16 真机 `check #9` 现场：约 8.07 GB 后设备连续返回
+> `ERROR_MEDIA_CHANGED(1110)`，报告把后 20.8 GB 全标成坏块（实际只验证到 8.68 GB 附近，后 22.3 GB
+> 是未验证的逃逸区间）。V1.3.3 起：新的连续失败串跨过 `lost_after` 阈值必须真实健康检查（不受节流
+> 吞掉）；逃逸探测全失败、记录区间前再做一次最终健康确认；离线则 `device_lost`、退出 3，不再把尾部
+> 记成坏块；在线逃逸仍正常进入 Pass 2。体检报告同时单列逃逸未验证字节，未完成结论为“无法判断”。
+> 该问题复盘见 `docs/HANDOFF_NEXT_SESSION.md`，真机复测前请继续保留日志并谨慎解读初筛结论。
 
 ---
 
@@ -685,6 +691,35 @@ mountvol /R
 
 ---
 
+## V1.3.3 变更
+
+- **背景（真实 H: check #9）**：标准体检约 8.07 GB 后设备连续返回 `ERROR_MEDIA_CHANGED(1110)`；
+  两次 512K 失败后进入逃逸，逃逸探测 39 ms 内 669 次快速失败。`_note_failure` 的 5 秒
+  `health_min_interval_s` 节流把本应发生的掉盘健康检查吞掉，`_escape` 又忽略返回值一路加倍步长到
+  区域末尾，把后 22.3 GB 未逐 4K 验证区间记成 bad，`check` 固定无 Pass 2 纠正，最终以 `done` 报告
+  72.053% 坏块率——这不是真实坏块；
+- **逃逸健康判定修复（`resilientdisk/scan.py`）**：新增失败串状态机。读成功清零失败串；同一串连续失败
+  第一次达到 `lost_after` 时必须做真实健康检查（即使距上次检查不足 `health_min_interval_s`），
+  检查在线后同一串失败内后续阈值仍按 interval 节流，避免“每个坏 4K/探针都强检”的复位风暴；
+  `_escape` 在探测全失败、记录逃逸区间前再做一次最终健康确认（`force_check`，最多一次），确认离线
+  即抛 `DeviceLost`：保存断点、DB `device_lost`、退出 3，不记录尾部坏块/逃逸区间。在线逃逸语义不变，
+  仍记录保守区间并交 Pass 2；
+- **1110 诊断与分级**：`eventlog` 增加 `1110: ERROR_MEDIA_CHANGED`；`DEVICE_HARD_WINERRORS`
+  加入 1110 以触发即时健康检查，但**不**加入 `FATAL_WINERRORS`（1110 可能是瞬时媒体变化，
+  只有健康检查确认离线才熔断）；
+- **体检报告口径（`check.py` / `cli.py`）**：JSON 新增 `verified_bad_bytes`、
+  `escaped_unverified_bytes`、`total_bad_bytes`，`rates` 同步两项；`bad_percent` 分母改为
+  已验证已检查字节（健康 + 慢块 + 已验证坏块），逃逸未验证跳过字节单列且不计入坏块率。只含逃逸未验证
+  区间时不再报“健康”，保守给出“建议尽快备份/复查”并标注 `verify_unverified_region`；
+  Markdown/终端明确写“坏块率（已验证）”“逃逸未验证跳过”“不是已确认坏块”。未完成
+  （`device_lost` / `paused` / `aborted`）时结论固定为“无法判断”，不会因只读到健康前缀而报健康。
+  旧报告字段保持兼容（新增字段均有默认值口径）；无 CLI 参数变化、无 DB schema 变更；
+- **测试与版本**：新增 `tests/test_v133_check_escape.py` **11 项**（跨阈值强检不被节流吞掉、
+  同一失败串检查在线后仍节流、新失败串重新确认、快速失败离线逃逸熔断、1110 名称/分级、
+  在线全失败逃逸 + Pass 2、体检报告已验证/未验证分离、只含逃逸不报健康、未完成无法判断、check CLI
+  端到端退出 3）；全量 **316 项通过**；版本 1.3.3（`FileVersion 1.3.3.0`），新增 annotated tag
+  `v1.3.3`。本版只经过合成/单元测试，真机复测前不宣称实盘通过。
+
 ## V1.3.2 变更
 
 - **背景（真实 H: scan #8）**：整盘 31,004,295,168 B 在 414.23s 内完成，`final 4K` 跑完 19/19 任务
@@ -835,7 +870,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（305 项）
+# 全量测试（316 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -843,8 +878,8 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.3.2-win64.zip
-Get-FileHash dist\resilientdisk-V1.3.2-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.3.3-win64.zip
+Get-FileHash dist\resilientdisk-V1.3.3-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在

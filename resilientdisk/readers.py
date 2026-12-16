@@ -22,7 +22,9 @@ FATAL_WINERRORS = set(winio.DEVICE_GONE_WINERRORS) | {winio.ERROR_NO_MEDIA_IN_DR
 # 设备级错误：可能是整盘掉线，也可能只是当前区域坏。扫描层会先做一次
 # “卷健康检查”（IOCTL_STORAGE_CHECK_VERIFY / LBA 0）来确认；
 # 确认失败才判定掉盘，避免把一大片坏区误判成掉盘。
-DEVICE_HARD_WINERRORS = set(winio.NOT_READY_WINERRORS) | {31, 1117}
+# V1.3.3：1110 = ERROR_MEDIA_CHANGED。实测 H: 连续返回 1110 后 LBA 0 仍可读，
+# 所以它只触发健康检查（在线则按坏区处理），不放进 FATAL_WINERRORS 直接判掉盘。
+DEVICE_HARD_WINERRORS = set(winio.NOT_READY_WINERRORS) | {31, 1110, 1117}
 
 
 @dataclass

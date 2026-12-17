@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from . import check as check_report
+from . import config_merge
 from . import device_watch
 from . import eventlog
 from . import presets as mode_presets
@@ -259,100 +260,9 @@ def _scan_config(args) -> ScanConfig:
 
     `--make-image` 默认启用“极限温柔抢救”参数（零重试 / 3s 超时 / 1.5s 冷却 /
     4M 逃逸上限 / 512K 块）；任何显式命令行参数都会覆盖对应默认值。
+    V1.3.4：字段级合并移到 ``config_merge.resolve_effective_config``，本函数只保留校验。
     """
-    make_image = bool(getattr(args, "make_image", None)) and not bool(
-        getattr(args, "no_image", False)
-    )
-    conservative = bool(getattr(args, "conservative", False))
-
-    def pick(value, rescue_default, normal_default):
-        if value is not None:
-            return value
-        return rescue_default if make_image else normal_default
-
-    if conservative:
-        preset = mode_presets.CONSERVATIVE_SCAN
-        base_block = "64K"
-        base_timeout = float(preset.timeout_s)
-        base_retries = preset.retries if make_image else 3
-        base_escape_max = "4M" if make_image else "32M"
-    else:
-        base_block = "512K" if make_image else "1M"
-        base_timeout = 3.0 if make_image else 30.0
-        base_retries = 0 if make_image else 3
-        base_escape_max = "4M" if make_image else "32M"
-
-    block_size_text = args.block_size if args.block_size is not None else base_block
-    timeout_s = float(args.timeout if args.timeout is not None else base_timeout)
-    retries = int(args.retries if args.retries is not None else base_retries)
-    escape_after = int(pick(args.escape_after, 2, 2))
-    escape_max_step = int(parse_size(pick(args.escape_max_step, base_escape_max, base_escape_max), 32 << 20))
-    gentle = args.gentle
-    if gentle is None:
-        gentle = make_image
-    cooldown_s = args.cooldown
-    if cooldown_s is None:
-        if conservative:
-            cooldown_s = mode_presets.CONSERVATIVE_SCAN.cooldown_s
-        else:
-            cooldown_s = 1.5 if gentle else 0.0
-    slow_ms = args.slow_ms
-    if slow_ms is None:
-        # v1.0：温柔模式面向濒死设备，512K 读 0.5s 属于正常状态；
-        # 用普通模式的 300ms 阈值会把健康块全标成 slow。冷却时间另由引擎
-        # 记账并从 elapsed/吞吐中扣除，绝不参与慢块判定。
-        if conservative:
-            slow_ms = mode_presets.CONSERVATIVE_SCAN.slow_ms
-        else:
-            slow_ms = 1500 if gentle else 300
-
-    config = ScanConfig(
-        block_size=int(parse_size(block_size_text, 1 << 20)),
-        rate_bps=int(parse_size(args.rate, 0) or 0),
-        timeout_s=timeout_s,
-        retries=retries,
-        retry_delay_s=float(args.retry_delay),
-        slow_ms=int(slow_ms),
-        skip_free=bool(args.skip_free),
-        skip_bad_files=not bool(args.no_skip_bad_files),
-        max_bytes=int(parse_size(args.max_bytes, 0) or 0),
-        start_offset=int(parse_size(args.start, 0) or 0),
-        end_offset=int(parse_size(args.end, 0) or 0),
-        escape_after=escape_after,
-        escape_step=int(parse_size(args.escape_step, 1 << 20)),
-        escape_max_step=escape_max_step,
-        probe_size=int(parse_size(args.probe_size, 4096)),
-        forced_escape_step=int(
-            parse_size(getattr(args, "forced_escape_step", "4M"), 4 << 20)
-        ),
-        lost_after=int(args.lost_after),
-        probe_timeout_s=float(args.probe_timeout),
-        gentle=bool(gentle),
-        cooldown_s=float(cooldown_s),
-        rescan_enabled=not bool(getattr(args, "no_rescan", False)),
-        rescan_step=int(parse_size(getattr(args, "rescan_step", "4K"), 4096)),
-        rescan_timeout_s=float(getattr(args, "rescan_timeout", 2.0)),
-        rescan_retries=int(getattr(args, "rescan_retries", 0)),
-        inline_surgical=bool(getattr(args, "inline_surgical", False)),
-        inline_surgical_step=int(
-            parse_size(getattr(args, "inline_surgical_step", "4K"), 4096)
-        ),
-        inline_surgical_max_bytes=int(
-            parse_size(getattr(args, "inline_surgical_max_bytes", "1M"), 1 << 20) or 0
-        ),
-        inline_surgical_escape_after=int(
-            getattr(args, "inline_surgical_escape_after", 8)
-        ),
-        inline_surgical_fail_stop=int(
-            getattr(args, "inline_surgical_fail_stop", 16)
-        ),
-        inline_surgical_pause_every=int(
-            getattr(args, "inline_surgical_pause_every", 0) or 0
-        ),
-        inline_surgical_pause_seconds=float(
-            getattr(args, "inline_surgical_pause_seconds", 0.5)
-        ),
-    )
+    config = config_merge.resolve_effective_config(args, command="scan").config
     if config.block_size <= 0:
         raise SystemExit("--block-size 必须大于 0")
     if config.block_size > 64 << 20:
@@ -403,67 +313,9 @@ def _check_config(args) -> ScanConfig:
 
     显式 `--block-size/--timeout/--slow-ms/--cooldown/--retries` 可覆盖预设；
     Pass 2、inline surgical、surgical 全部固定关闭，且不使用历史坏块黑名单。
+    V1.3.4：字段级合并移到 ``config_merge.resolve_effective_config``，本函数只保留校验。
     """
-    quick = bool(getattr(args, "quick", False))
-    preset = mode_presets.check_preset(quick)
-    block_size = (
-        int(parse_size(args.block_size, preset.block_size))
-        if getattr(args, "block_size", None) is not None
-        else preset.block_size
-    )
-    timeout_s = float(
-        args.timeout
-        if getattr(args, "timeout", None) is not None
-        else preset.timeout_s
-    )
-    retries = int(
-        args.retries
-        if getattr(args, "retries", None) is not None
-        else preset.retries
-    )
-    slow_ms = int(
-        args.slow_ms
-        if getattr(args, "slow_ms", None) is not None
-        else preset.slow_ms
-    )
-    cooldown_s = float(
-        args.cooldown
-        if getattr(args, "cooldown", None) is not None
-        else preset.cooldown_s
-    )
-    config = ScanConfig(
-        block_size=block_size,
-        rate_bps=0,
-        timeout_s=timeout_s,
-        retries=retries,
-        retry_delay_s=0.0,
-        slow_ms=slow_ms,
-        skip_free=False,
-        skip_bad_files=False,
-        max_bytes=int(parse_size(getattr(args, "max_bytes", "0"), 0) or 0),
-        start_offset=0,
-        end_offset=0,
-        escape_after=2,
-        escape_step=1 << 20,
-        escape_max_step=32 << 20,
-        probe_size=4096,
-        forced_escape_step=4 << 20,
-        lost_after=3,
-        probe_timeout_s=5.0,
-        gentle=False,
-        cooldown_s=cooldown_s,
-        rescan_enabled=False,
-        rescan_step=4096,
-        rescan_timeout_s=2.0,
-        rescan_retries=0,
-        inline_surgical=False,
-        inline_surgical_step=4096,
-        inline_surgical_max_bytes=1 << 20,
-        inline_surgical_escape_after=8,
-        inline_surgical_fail_stop=16,
-        inline_surgical_pause_every=0,
-        inline_surgical_pause_seconds=0.5,
-    )
+    config = config_merge.resolve_effective_config(args, command="check").config
     if config.block_size <= 0 or config.block_size > 64 << 20:
         raise SystemExit("--block-size 必须在 1B~64M 之间")
     if config.timeout_s <= 0:

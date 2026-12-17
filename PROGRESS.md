@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
-> 更新时间：2026-12-16
-> 版本：**V1.3.3**
+> 更新时间：2026-12-17
+> 版本：**V1.3.4**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -21,8 +21,11 @@
 > **V1.3.3** 修复 V1.3.2 check 真机 scan #9“坏块后 20GB 全判坏”误判：失败串跨阈值必做健康检查
 > （不被 `health_min_interval_s` 节流吞掉）、逃逸探测全失败时退出前最终健康确认、离线
 > `device_lost`/退出 3、`ERROR_MEDIA_CHANGED(1110)` 诊断、体检报告区分已验证坏块与逃逸未验证跳过；
-> **316 项测试通过**，已打包 `resilientdisk-V1.3.3-win64.zip`。发布标签流程见 `docs/RELEASE_WORKFLOW.md`；
-> 旧 tag 不改写；真机复测前不宣称 V1.3.3 实盘通过。
+> **V1.3.4** 为 V1.4.0 工程易用化重构前的**纯护栏 + 最小试点（PATCH，无 CLI 行为变化）**：
+> 复验 V1.3.3 check 修复无异常；新增 `config_merge.resolve_effective_config` 字段级合并纯函数、
+> 5 档预设 × 常见覆盖 26 场景 effective config golden、CLI 冒烟与 check 复验测试共 12 项；
+> **328 项测试通过**，已打包 `resilientdisk-V1.3.4-win64.zip`。发布标签流程见 `docs/RELEASE_WORKFLOW.md`；
+> 旧 tag 不改写；V1.3.3 真机复测状态不变（仍待真机）。
 
 ## 一、状态总览
 
@@ -61,10 +64,88 @@
 | **V1.3.1**：抢救预设启用 `--inline-surgical` + `--final-surgical` 两段式 4K 回收 | ✅ 完成（已打包 `v1.3.1`） |
 | **V1.3.2**：健康判定修复（诊断字段 / CHECK_VERIFY access=0 回退 / 离线复测 / inline 节流） | ✅ 完成（已打包 `v1.3.2`） |
 | **V1.3.3**：check 逃逸误判修复（跨阈值必检 / 退出前最终确认 / 1110 诊断 / 体检已验证与未验证口径） | ✅ 完成（已打包 `v1.3.3`） |
-| 自动化测试 | ✅ **316 项通过**（V1.3.2 的 305 + V1.3.3 新增 11） |
-| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.3` 按 `docs/RELEASE_WORKFLOW.md` 推送（提交与 tag 见零补三节） |
+| **V1.3.4**：纯护栏 + 最小试点（config_merge 字段级合并 / golden 26 场景 / CLI 冒烟 / check 复验，无 CLI 行为变化） | ✅ 完成（已打包 `v1.3.4`） |
+| 自动化测试 | ✅ **328 项通过**（V1.3.3 的 316 + V1.3.4 新增 12） |
+| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4` 按 `docs/RELEASE_WORKFLOW.md` 推送（提交与 tag 见零补四节） |
 | Gitee Release 附件 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零补四、V1.3.4：纯护栏 + 最小配置合并试点（2026-12-17）
+
+### 1. 定位与结论
+
+- **PATCH，无 CLI 行为变化**：为 V1.4.0 工程易用化重构建立测试护栏；不改命令分发、不拆
+  `cli.py`、不改 `scan.py` 健康判定/逃逸/熔断状态机、不改 GUI、不加 YAML、不改 DB schema；
+- 先复验 V1.3.3 check 修复：**未发现复验异常**，未改 check/scan 行为；在线确认的连续坏区仍走
+  V1.1.0 既有强制逃逸策略，之后继续读健康尾部，报告已验证/未验证分开，不再出现 72% 类失真；
+- 最小试点：新增 `resilientdisk/config_merge.py`，把“CLI 显式 > 预设 > 内置默认”的字段级
+  合并抽成纯函数 `resolve_effective_config(args, command=None) -> EffectiveConfig`；
+  `cli._scan_config` / `cli._check_config` 只保留原校验/错误文案并调用该函数；重构前后 26 场景
+  effective config 与 V1.3.3 逐字段完全一致（0 mismatch）。
+
+### 2. 护栏与复验（新增 3 个测试文件，共 12 项）
+
+- `tests/test_v134_config_guardrails.py` **4 项**：golden 快照比对（5 档预设 × 26 场景，
+  每条含 argv、command、33 个 ScanConfig 字段、image_enabled/image_path/final_surgical）、
+  `cli._scan_config/_check_config` 与 resolver 逐字段一致、显式 > 预设 > 默认/`--no-image` 取消
+  具体断言、command 推断与未知 command；
+  - `tests/golden/effective_config_v134.json`：26 场景 = 每档 4 个基础场景（base、explicit_core、
+    image_on、explicit_plus_image）×5 档 + scan 预设另加 no_image_cancel、inline_final_toggle ×3 档；
+    文件 46,792 字节；更新开关 `RESILIENTDISK_UPDATE_GOLDEN=1`（仅确认有意变更后用）；
+  - 基线在重构前从 V1.3.3 CLI 取快照冻结；重构后 CLI 快照 `cli_baseline_equal=True`、
+    `resolver_mismatches=[]`；
+- `tests/test_v134_cli_smoke.py` **5 项**：`--version`；check/scan/resume/surgical/verify `--help`
+  退出 0；`scan --plan-only` 6 条关键输出行且不建 DB；check 合成镜像端到端三档
+  （健康 / 注意（4K 慢块 0.39%）/ 建议尽快备份（首 512K 坏块））；报告文件名
+  `check-1-report.md/.json` 与 JSON 关键字段；
+- `tests/test_v134_check_reverify.py` **3 项**：在线 16 MiB 合成盘（2–6 MiB 连续坏、6–16 MiB 健康）
+  check 退出 0、`health_online>=1`、`health_offline=0`、`healthy_bytes>8 MiB`、读到 ≥10 MiB 尾部、
+  `escaped_bytes` 有界、报告 `bad_percent<50%` 且 `verified+escaped=total`；离线（2 MiB 后 1110、
+  首次健康在线随后离线）退出 3、`device_lost`、`escaped_bytes=0`、`bad_bytes<4 MiB`、
+  `health_offline>=1`、报告 `complete=false/conclusion=无法判断`；同一合成场景三档
+  check 与 scan 结论逐一一致；
+- golden 基线摘要（base 场景）：quick-check 1M/10s/500ms/0s/retries0；standard-check
+  512K/10s/1000ms/0s/0；conservative-scan 64K/10s/1500ms/1s/retries3（无镜像）；gentle-rescue
+  512K/3s/1500ms/1.5s/retries0、gentle/inline/final/image、escape_max 4M；very-slow-rescue
+  4K/3s/1500ms/1.5s/retries0、gentle/final/image、inline=false、escape_max 4M；
+  显式覆盖场景中 128K/7.5s/777ms/0.25s/retries2 均覆盖成功；`--make-image --no-image` 回普通默认。
+
+### 3. 测试与版本
+
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 328 tests — OK**
+  （日志 `tests\.tmp\full_v134.log`；原 316 + 新增 12）；
+- 版本号：`resilientdisk.__version__ = "1.3.4"`、`pyproject.toml` `version = "1.3.4"`、
+  `version_info.txt` `(1,3,4,0)` / `1.3.4.0`；`tests/test_v110_features.py` 版本断言同步；
+- 文档：`README.md`（V1.3.4 变更/版本/命令）、`docs/DEVLOG.md` 3.20、
+  `docs/RELEASE_NOTES_V1.3.4.md`、`docs/HANDOFF_NEXT_SESSION.md`、`AGENTS.md`、
+  `docs/RELEASE_WORKFLOW.md`、本节。
+
+### 4. 构建与发布（V1.3.4）
+
+- 构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`，含 tkinter/Tcl/Tk；
+  日志 `tests\.tmp\build_v134.log`）；
+
+| 项目 | 结果 |
+|---|---|
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,311,802 字节**，`FileVersion/ProductVersion=1.3.4.0` |
+| exe SHA256 | `7B5CA07CE67D0167400859DB7960AB7EA1B278710A3A1F8AC7260ECE2FE605B3` |
+| onedir 目录 | `dist\resilientdisk\`，**27,818,396 字节**，**953 个文件**（含 Tk/Tcl 与 `fix_drive_letter.bat`，无 logs/db） |
+| 发布包 | `dist\resilientdisk-V1.3.4-win64.zip`，**11,984,330 字节**，**954 条目 = 953 文件 + 1 目录条目** |
+| 发布包 SHA256 | `321A5E7E1274F73B74D9D0E5C95A4D1DD2D4B0710FB52D15C33FAA0B4337EA09` |
+
+- 冻结版冒烟（日志重定向到 `tests\.tmp\v134_frozen\logs`，未污染 dist）：`--version` →
+  `ResilientDisk 1.3.4`；`--help` / scan/check/resume/surgical/verify `--help` 均退出 0；
+  PE `FileVersion=1.3.4.0` / `ProductVersion=1.3.4.0`；冻结版合成 2 MiB 镜像 check 退出 0、
+  `status=done/complete=true/conclusion=健康/version=1.3.4/bad=0/escaped=0`、2 份体检报告；
+  `scan --gentle --final-surgical` 退出 0、`status=done/bad_bytes=0`、镜像 SHA-256 与源一致、
+  6 份报告；zip 解压到 `tests\.tmp\v134_extract`（953 文件、顶层 `_internal/fix_drive_letter.bat/
+  LICENSE/README.md/resilientdisk.exe`、exe SHA 一致、`--version` 0）；
+- 提交/标签/推送：按 `docs/RELEASE_WORKFLOW.md` 提交 `release: V1.3.4 - ...`、annotated tag
+  `v1.3.4`、推送 `master` 与 `refs/tags/v1.3.4`；旧 `v1.3.0/v1.3.1/v1.3.2/v1.3.3` tag 指向未动；
+  Gitee Release 附件由用户上传/确认；
+- 待办：V1.3.3 check 修复仍待真机 H: 复测（本版未宣称实盘通过，旧 V1.3.2 证据目录未动）。
+
+---
 
 ## 零补三、V1.3.3：真机 check scan #9“坏块后 20GB 全判坏”复盘与逃逸误判修复（2026-12-16）
 

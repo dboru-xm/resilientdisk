@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.3.3**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.3.4**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -22,7 +22,7 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **316** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **328** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -43,6 +43,7 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
   `remap`（盘符漂移按 InstanceID/卷序列号纠正）为 V1.1.0 新增模块；
   V1.3.0 新增 `presets`（CLI/GUI 共用 5 档预设）、`check`（只读体检/三档结论/简化 MD+JSON）、
   `gui`（Tkinter 默认向导 + 可单测逻辑层）；
+  V1.3.4 新增 `config_merge`（effective config 字段级合并纯函数，最小试点）；
   `eventlog` 提供异步结构化日志（`logs/resilientdisk_*.log`），
   只记状态跃迁与关键异常。
 - 数据目录：`%LOCALAPPDATA%\ResilientDisk`（`--db` / `RESILIENTDISK_DATA` 可覆盖）。
@@ -121,6 +122,16 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
     （已验证坏块）与 `escaped_unverified_bytes`（逃逸未验证跳过，不计入坏块率），只含逃逸未验证时
     不报健康，未完成结论固定“无法判断”。无 CLI 参数/DB schema 变更；新增
     `tests/test_v133_check_escape.py` 11 项，全量 **316** 项通过。DEVLOG 3.19。
+16. V1.3.4（纯护栏 + 最小试点，无 CLI 行为变化）：新增 `resilientdisk/config_merge.py`，
+    把“CLI 显式 > 预设 > 内置默认”的字段级合并抽成 `resolve_effective_config(args, command=None)`
+    → `EffectiveConfig(command, config, image_enabled, image_path, final_surgical)`；
+    `cli._scan_config` / `_check_config` 只保留校验并调用它。新增 golden
+    `tests/golden/effective_config_v134.json`：5 档预设 × 常见覆盖 **26 场景**（每档 base/
+    explicit_core/image_on/explicit_plus_image；scan 另加 no_image_cancel/inline_final_toggle），
+    每条含 argv + 33 个 ScanConfig 字段 + image/final 有效开关。新增 3 个测试文件共 **12 项**：
+    `test_v134_config_guardrails.py` 4、`test_v134_cli_smoke.py` 5、
+    `test_v134_check_reverify.py` 3；复验 V1.3.3 check 在线继续/离线熔断/三档与 scan 一致，
+    未发现异常，未改 check/scan 行为。全量 **328** 项通过。DEVLOG 3.20。
 
 ## 统计口径
 
@@ -161,7 +172,7 @@ python -m resilientdisk scan --volume G --gentle --make-image D:\rescue\G.img --
 python -m resilientdisk verify 1
 python -m resilientdisk resume --latest   # 续传最近未完成（或 resume 无参交互选择）
 python -m unittest discover -s tests -t tests -v
-.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.3 含 tkinter）
+.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.4 含 tkinter）
 ```
 
 ## 已知问题
@@ -177,17 +188,20 @@ python -m unittest discover -s tests -t tests -v
   离线后有 0.5s 复测（最多 2 次）；但仍无法排除极端设备触发软复位。`pnputil` 返回 50/3010 时
   需要手动拔插或重启 Windows；不想承担可用旧命令 `scan --gentle --make-image PATH`
   （不带 `--inline-surgical --final-surgical`）。
+- V1.3.4 的 golden 快照锁定现有 effective config；后续 V1.4.0 重构必须逐字段一致
+  （仅确认行为有意变更后才更新 golden 并记录原因）。
 - 未签名发布：SmartScreen 可能提示“未知发布者”，签名工作流见
   `.github/workflows/release-signing.yml`（待 SignPath OSS 审核）。
 
 ## 文档地图
 
-- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.3 及历史变更。
+- `README.md`：面向用户的定位、两类用法、GUI/预设/check/resume、最佳实践、命令、FAQ、V1.3.4 及历史变更。
 - `docs/DEVLOG.md`：架构、数据表、底层 API 踩坑、软复位原理、Known Issues、历史修复。
 - `docs/FIELD-TEST-2026-12-11.md`：真实濒死录音笔实测战报（131 次软复位/0 成功）。
 - `docs/PHASE1-2-ACCEPTANCE.md`：阶段一/二逐项验收对照（历史文档）。
-- `PROGRESS.md`：V1.3.3 / V1.3.2 / V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
+- `PROGRESS.md`：V1.3.4 / V1.3.3 / V1.3.2 / V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
 - `docs/RELEASE_WORKFLOW.md`：版本 tag 与发布流程（tag 不可变、交付即推、展示层合并小版本）。
+- `docs/RELEASE_NOTES_V1.3.4.md`：V1.3.4 Release 说明（纯护栏 + 最小配置合并试点、golden 快照、复验结果）。
 - `docs/RELEASE_NOTES_V1.3.3.md`：V1.3.3 Release 说明（check 逃逸误判修复、测试、发布包）。
 - `docs/RELEASE_NOTES_V1.3.2.md`：V1.3.2 Release 说明（健康判定修复、真实 scan #8 复盘、发布包）。
 - `docs/RELEASE_NOTES_V1.3.1.md`：V1.3.1 Release 说明（两段式 4K 回收、真实设备验证范围、风险、发布包）。

@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.3.3**（2026-12-16）。
+> 当前版本：**V1.3.4**（2026-12-17）。
 
 ---
 
@@ -39,6 +39,7 @@
 | 两段式 4K 回收（V1.3.1） | 温柔抢救预设现场 inline + 结束后残余 4K | ✅ `--inline-surgical` + `--final-surgical`；真实设备只验证到 inline，final 阶段由合成介质端到端测试覆盖 |
 | 健康判定修复（V1.3.2） | 实测 scan #8 的 51 次 `[LOST]` 复盘 | ✅ `HealthCheck` 诊断字段、CHECK_VERIFY `access=0` 回退、离线 0.5s×2 复测、inline 块内健康检查节流 |
 | check 逃逸修复（V1.3.3） | 实测 check scan #9 的“坏块后 20GB 全判坏”复盘 | ✅ 失败串跨阈值必做健康检查、逃逸退出前最终健康确认、1110 诊断、体检报告已验证/逃逸未验证分离；待真机复测 |
+| 护栏与最小试点（V1.3.4） | V1.4.0 工程易用化重构前建立测试护栏 | ✅ effective config golden（5 档 × 26 场景）、CLI 冒烟、check 复验；`config_merge.resolve_effective_config` 字段级合并纯函数，CLI 行为不变 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -48,6 +49,13 @@
 
 ### 1.2 版本历史
 
+- **V1.3.4（2026-12-17）**：纯护栏 + 最小试点，**无 CLI 行为变化**。复验 V1.3.3 check
+  修复（在线继续读健康尾部 / 离线熔断 / 三档与 scan 一致），未发现异常；新增
+  `config_merge.resolve_effective_config` 纯函数抽出“CLI 显式 > 预设 > 内置默认”字段级合并，
+  `cli._scan_config` / `_check_config` 只保留校验；新增 golden 快照
+  `tests/golden/effective_config_v134.json`（5 档预设 × 常见覆盖 26 场景，每条 33 个
+  ScanConfig 字段 + image/final 有效开关），重构前后逐字段一致；新增 CLI 冒烟与 check
+  复验测试共 12 项，总计 **328** 项；不加 YAML、不改 DB schema/scan 状态机/GUI。
 - **V1.3.3（2026-12-16）**：修复 V1.3.2 `check` 实测 scan #9（H: NTFS 31,004,295,168 B）的
   “坏块后 20GB 全判坏”误判：两次 1110 失败后进入逃逸，探测 39ms 内 669 次快速失败，
   `health_min_interval_s=5s` 节流吞掉跨阈值健康检查，`_escape` 忽略返回值一直跳到区域末尾，
@@ -891,6 +899,82 @@ scan #7（H:，NTFS，31,004,295,168 B）真实跑完 V1.3.0 温柔抢救后，�
   `escaped_bytes=0`、无逃逸坏块行、stdout“结论: 无法判断”、报告 `complete=false`/`status=device_lost`。
 - 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 316 tests — OK**（305 + 11）。
 - 说明：只经过合成/单元验证，**尚未在真机 H: 复测**（真机证据保持 V1.3.2 旧目录不动）。
+
+### 3.20 V1.3.4：纯护栏 + 最小配置合并试点（无 CLI 行为变化）
+
+#### 定位
+
+V1.3.4 是 V1.4.0 工程易用化重构前的 PATCH 版本，只做三件事：
+
+1. 复验 V1.3.3 check 修复（在线继续 / 离线熔断 / 三档与 scan 一致）；
+2. 为 V1.4.0 建立参数合并 golden 快照与 CLI 行为冒烟护栏；
+3. 最小试点：把“CLI 显式 > 预设 > 内置默认”的字段级合并抽成独立纯函数。
+
+**约束与结论**：不改命令分发、不拆 `cli.py`、不改 `scan.py` 健康判定/逃逸/熔断状态机、
+不改 GUI、不加 YAML（留 V1.4.0）、不改 DB schema；**未发现 check 复验异常，未改 check/scan 行为**；
+重构前后 26 个场景的 effective config 逐字段完全一致。
+
+#### 1. 复验 V1.3.3 check 修复（`tests/test_v134_check_reverify.py`，3 项）
+
+- 合成盘 16 MiB：0–2 MiB 健康、2–6 MiB 连续坏（在线，读取抛 WinError 23）、6–16 MiB 健康。
+  check 默认参数（512K，escape_after=2，lost_after=3，rescan 关闭）运行后：
+  `status=done`、`health_online>=1`、`health_offline=0`、`healthy_bytes>8 MiB`（坏区后继续读健康尾部）、
+  `escaped_bytes` 仅覆盖有界坏区（不是整段尾部）、`read_offsets` 含 ≥10 MiB 的尾部读取；
+  报告 `verified_bad_bytes>0`、`escaped_unverified_bytes>0`、`bad_percent<50%`（不再 72% 类失真），
+  结论“建议尽快备份”。注：在线确认的连续坏区仍走 V1.1.0 既有“强制逃逸”策略，之后继续读健康尾部，
+  不是逐块读坏区；这是设计语义，不是复验异常；
+- 合成盘 24 MiB，2 MiB 后所有读取 1110、首次健康检查在线随后持续离线：check 退出码 3、
+  DB `device_lost`、`escaped_bytes=0`、`bad_bytes<4 MiB`、`health_offline>=1`、`health_checks>=2`；
+  报告 `complete=false`、`conclusion=无法判断`、`escaped_unverified_bytes=0`，Markdown 标未完整完成；
+- 同一合成场景三档（健康/注意/建议尽快备份）分别跑 check 与 scan，`classify_check` 对 scan
+  统计得出的档位与 check 报告结论逐一相等（4096B 慢块率 0.39% 得“注意”；单坏块得“建议尽快备份”）。
+
+#### 2. 参数合并 golden（`tests/test_v134_config_guardrails.py`，4 项）
+
+- 新增 `resilientdisk/config_merge.py`：
+  - `EffectiveConfig(command, config: ScanConfig, image_enabled, image_path, final_surgical)`，
+    `to_dict()` 输出 `{"command", "flags":{image_enabled,image_path,final_surgical}, "config": ScanConfig.to_dict()}`；
+  - `resolve_effective_config(args, command=None)`（`command` 可 `"scan"/"check"`，省略时按
+    argparse Namespace 是否含 check 专属 `quick` 推断）；`resolve_scan_effective_config` /
+    `resolve_check_effective_config` 显式入口；
+  - 纯数据函数：不解析 argv、不访问文件/设备/DB、不导入 cli/gui；保留 V1.0-V1.3 的全部缺省联动。
+- `cli._scan_config` / `_check_config` 仅保留原校验与错误文案，字段级合并改调 `config_merge`；
+- golden `tests/golden/effective_config_v134.json`：**5 档预设 × 26 场景**：
+  - 每档（5×4）：`base`、`explicit_core`（`--block-size 128K --timeout 7.5 --slow-ms 777
+    --cooldown 0.25 --retries 2`）、`image_on`（check `--create-image rescue_on.img` /
+    scan `--make-image rescue_on.img`）、`explicit_plus_image`；
+  - scan 预设另加（3×2）：`no_image_cancel`（make-image 与 no-image 同给 → image_enabled=false
+    并回普通默认）、`inline_final_toggle`（`--inline-surgical --final-surgical` 有效开关）；
+  - 每条含 argv、command、33 个 `ScanConfig` 字段（含 escape/inline 全字段）、3 个 flags；文件 46,792 B；
+  - golden 基线在重构前由 V1.3.3 CLI 生成并冻结；重构后 `config_merge` 与 `cli._scan_config` /
+    `_check_config` 对 26 场景逐字段比较：`cli_baseline_equal=True`、0 mismatch；
+  - 其他契约：显式 > 预设 > 默认（温柔抢救 5 项显式覆盖、`--make-image` 抢救默认、
+    `--make-image --no-image` 取消、check 快速预设显式覆盖固定单遍）、未知 command 抛 ValueError；
+  - 快照有更新开关：仅确认有意行为变更后设 `RESILIENTDISK_UPDATE_GOLDEN=1` 重写并复核 diff。
+
+#### 3. CLI 行为冒烟（`tests/test_v134_cli_smoke.py`，5 项）
+
+- `--version` → `ResilientDisk 1.3.4`（退出 0）；
+- `check/scan/resume/surgical/verify --help` 全部退出 0，含 `usage: resilientdisk <cmd>`；
+- `scan --image 2MiB --no-fs --plan-only` 退出 0、不建 DB；关键行：`目标范围: 0 B - 2 MB（共 2 MB）`、
+  `扫描区域: 1 个，计划读取 2 MB`、`文件: 0 个（高风险 0，跳过 0）`、`跳过黑名单文件: 0 B`、
+  `空闲/元数据: 1 段 / 2 MB`、`约 4096 个 LBA 扇区待读取`；
+- check 合成镜像端到端三档：健康（`--block-size 4K --slow-ms 10` 无故障）→ `健康`；
+  注意（4K 慢块 0.39%，sleep 0.03s）→ `注意`；建议尽快备份（首 512K 坏块）→ `建议尽快备份`；
+- 报告文件名严格 `check-1-report.md` / `check-1-report.json`（无 HTML/CSV）；JSON 关键字段
+  `report_type/tool.version=1.3.4/scan.status=done/complete=true/conclusion/mode.key=standard-check/
+  next_step.key=continue_using/verified_bad_bytes=0/escaped_unverified_bytes=0/total_bad_bytes=0/
+  rates.checked_bytes=size/rates.verified_bad_bytes/escaped_unverified_bytes`；MD 含“坏块率（已验证）”
+  “逃逸未验证跳过”。
+
+#### 4. 测试与版本
+
+- 新增 12 项：`test_v134_config_guardrails.py` 4、`test_v134_cli_smoke.py` 5、
+  `test_v134_check_reverify.py` 3；全量 **328 项通过**（原 316 + 12；日志 `tests\.tmp\full_v134.log`）；
+- 版本号三处升 1.3.4（`__init__.py` / `pyproject.toml` / `version_info.txt` `(1,3,4,0)` /
+  `1.3.4.0`）与版本断言测试同步；无 DB schema/CLI 行为变化；
+- 构建/发布记录见 `PROGRESS.md` 零补四与 `docs/RELEASE_NOTES_V1.3.4.md`；
+  V1.3.3 真机复测状态不变（仍待真机，未被本版宣称）。
 
 ---
 

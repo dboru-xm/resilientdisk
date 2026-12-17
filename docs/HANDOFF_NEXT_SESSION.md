@@ -1,122 +1,116 @@
-# ResilientDisk 会话交接：V1.3.3 已修复 check 逃逸误判（待真机复测）
+# ResilientDisk 会话交接：V1.3.4 纯护栏 + 最小配置合并试点（无 CLI 行为变化）
 
-> 更新时间：2026-12-16 19:00（Asia/Shanghai）
+> 更新时间：2026-12-17 18:30（Asia/Shanghai）
 > 仓库：`D:\DeepSeek Harness工作区\ResilientDisk`
-> 上一版现场基线：tag `v1.3.2` = `643b683`（tag 对象 `3854c51`）；本版：`v1.3.3`（annotated tag，
+> 上一版：`v1.3.3`（check 逃逸误判修复，已推 Gitee）；本版：`v1.3.4`（annotated tag，
 > 提交见 `git log -1` / `git ls-remote --tags origin`）。
-> 本轮目标（已完成）：修复 V1.3.2 check 模式“坏块后 20GB 全判坏”的逃逸误判，补测试，出 **V1.3.3**。
-> **未在真机 H: 复测**：本版只经过合成/单元测试与冻结版合成镜像冒烟；真机复测前不要宣称实盘通过。
+> 本轮目标（已完成）：V1.3.3 check 修复复验、V1.4.0 测试护栏、effective config 字段级合并最小试点。
+> **V1.3.3 check 修复仍待真机 H: 复测**；本版未跑真实设备，不宣称实盘通过。
 
 ---
 
 ## 0. 一页结论
 
-- V1.3.2 check #9（H:，NTFS 31,004,295,168 B，标准体检）97.58s、`done`、报告坏块率 **72.053%**，
-  实际根因是：逃逸探测在 39ms 内 669 次快速失败，`health_min_interval_s=5s` 节流把跨阈值健康检查
-  吞掉，`_escape` 忽略 `_note_failure` 返回值，一路走到区域末尾把后半段 22,324,957,184 B 记成未验证 bad；
-  check 无 Pass 2 纠正，以 `done` 计入报告。**不是后 20GB 都坏。**
-- V1.3.3 已修（代码/测试/文档/构建/发布流程）：
-  1. `scan.py` 失败串状态 `_streak_health_checked`：新的连续失败串首次达到 `lost_after` 必须真实健康检查，
-     不受 `health_min_interval_s` 节流吞掉；同一串检查在线后后续阈值仍按 interval 节流；读成功清零；
-  2. `_escape` 探测全失败、记录逃逸区间前 `force_check=True` 做最终健康确认；离线抛 `DeviceLost`
-     （保存断点、DB `device_lost`、CLI 退出 3），绝不把尾部记坏块/逃逸；在线才记录并交 Pass 2；
-  3. `eventlog` 增 `1110: ERROR_MEDIA_CHANGED`；`DEVICE_HARD_WINERRORS` 加入 1110 触发即时健康检查，
-     但**不**加入 `FATAL_WINERRORS`（1110 可为瞬时媒体变化，健康检查判离线才熔断）；
-  4. check 报告 JSON/MD 区分 `verified_bad_bytes`（已验证坏块）与 `escaped_unverified_bytes`
-     （逃逸未验证跳过，不计入坏块率/已检查字节）；只含逃逸未验证不报健康；未完成结论固定“无法判断”；
-  5. 新增 `tests/test_v133_check_escape.py` **11 项**；全量 **316 项通过**（原 305 + 11）。
-- 版本号已升 `1.3.3`（`__init__.py` / `pyproject.toml` / `version_info.txt` / 版本断言测试）；
-  已构建 `dist\resilientdisk\` 与 `dist\resilientdisk-V1.3.3-win64.zip`；测试/构建/冒烟记录见 `PROGRESS.md`
-  零补三节与 `docs/RELEASE_NOTES_V1.3.3.md`；已按 `docs/RELEASE_WORKFLOW.md` 提交、打 annotated tag
-  `v1.3.3`、推送 `master` 与 `refs/tags/v1.3.3`（旧 `v1.3.0/v1.3.1/v1.3.2` tag 未动）。
-- Gitee Release 页与 zip 附件上传由用户执行/确认（zip 不提交 Git）。
+- **V1.3.4 定位：PATCH，纯护栏 + 最小试点，无 CLI 行为变化。**
+  - 不改命令分发、不拆 `cli.py`、不改 `scan.py` 健康判定/逃逸/熔断状态机、不改 GUI、
+    不加 YAML（留 V1.4.0）、不改 DB schema。
+- **先复验 V1.3.3 check 修复：未发现异常，未改 check/scan 代码。**
+  - 在线连续坏块：合成 16 MiB 盘 2–6 MiB 坏、6–16 MiB 健康；check 默认参数 `status=done`、
+    `health_online>=1`、`health_offline=0`、`healthy_bytes>8 MiB`、读取含 ≥10 MiB 健康尾部；
+    `escaped_bytes` 有界；报告 `verified_bad_bytes+escaped_unverified_bytes=total_bad_bytes`，
+    `bad_percent<50%`（该场景约 7.7%），结论“建议尽快备份”，不再 72% 类失真；
+    说明：在线连续坏区仍走 V1.1.0 既有“强制逃逸（保守跳过）后继续读健康尾部”，不是逐块读坏区；
+  - 离线：24 MiB 盘 2 MiB 后读 1110、首次健康在线随后持续离线；退出 3、DB `device_lost`、
+    `escaped_bytes=0`、`bad_bytes<4 MiB`、`health_offline>=1`、`health_checks>=2`；
+    报告 `complete=false`、`conclusion=无法判断`、`escaped_unverified_bytes=0`，MD 标未完整完成；
+  - 三档一致：健康 / 注意（4K 慢块 0.39%）/ 建议尽快备份（单 4K 坏块）同一合成场景下
+    check 报告结论与 classify_check(scan stats) 逐一相等。
+- **最小试点：新增 `resilientdisk/config_merge.py`**
+  - `EffectiveConfig(command, config: ScanConfig, image_enabled, image_path, final_surgical)`；
+    `to_dict()` 输出 `{"command", "flags":{image_enabled,image_path,final_surgical}, "config": ScanConfig.to_dict()}`；
+  - `resolve_effective_config(args, command=None)`（`command` 可为 `"scan"`/`"check"`，省略时按
+    argparse Namespace 是否含 check 专属 `quick` 推断）；另有
+    `resolve_scan_effective_config` / `resolve_check_effective_config`；
+  - 纯数据合并，不解析 argv、不访问文件/设备/DB、不导入 cli/gui；保留 V1.0–V1.3 全部缺省联动；
+  - `cli._scan_config` / `cli._check_config` 仅保留原校验与错误文案并调用该函数；
+- **golden 快照：`tests/golden/effective_config_v134.json`（46,792 字节）**
+  - 5 档预设 × 常见覆盖 **26 场景**：每档 base / explicit_core / image_on / explicit_plus_image
+    （5×4=20）；scan 预设另加 no_image_cancel / inline_final_toggle（3×2=6）；
+  - 每条含 argv、command、**33 个 ScanConfig 字段**、3 个 flags；
+  - 基线在重构前由 V1.3.3 CLI 生成冻结，重构后逐字段复比 26/26 一致（0 mismatch，
+    `cli_baseline_equal=True`）；后续 V1.4.0 重构必须逐字段一致；只有确认有意行为变更后才设
+    `RESILIENTDISK_UPDATE_GOLDEN=1` 更新并复核 diff；
+- **新增测试 12 项**：`test_v134_config_guardrails.py` 4、`test_v134_cli_smoke.py` 5、
+  `test_v134_check_reverify.py` 3；全量 **328 项通过**（原 316 + 12；`tests\.tmp\full_v134.log`）；
+- **版本 1.3.4**：`__version__` / `pyproject.toml` / `version_info.txt` `(1,3,4,0)` /
+  `1.3.4.0` 与版本断言测试同步；
+- **构建/冒烟**：`build_exe.bat --skip-smoke`（日志 `tests\.tmp\build_v134.log`）；
+  exe **2,311,802 字节** SHA256
+  `7B5CA07CE67D0167400859DB7960AB7EA1B278710A3A1F8AC7260ECE2FE605B3`；
+  onedir **27,818,396 字节 / 953 文件**；zip `dist\resilientdisk-V1.3.4-win64.zip`
+  **11,984,330 字节 / 954 条目 = 953 文件 + 1 目录**，SHA256
+  `321A5E7E1274F73B74D9D0E5C95A4D1DD2D4B0710FB52D15C33FAA0B4337EA09`；
+  冻结版 `--version`→`ResilientDisk 1.3.4`、help 退出 0、PE 1.3.4.0；合成 2 MiB check 健康 /
+  `scan --gentle --final-surgical` 正常；zip 解压 953 文件、exe SHA 一致；未污染 dist（无 logs/db）；
+- 已按 `docs/RELEASE_WORKFLOW.md` 提交、打 annotated tag `v1.3.4`、推送 `master` 与
+  `refs/tags/v1.3.4`；旧 tag 指向未动；Gitee Release 页/附件由用户确认上传。
 
 ---
 
-## 1. 本版代码改动索引
+## 1. 本版改动索引
 
-- `resilientdisk/scan.py`
-  - `ScanEngine.__init__`：新增 `_streak_health_checked = False`；
-  - 新增 `_reset_failure_streak()`（读成功清零 `_consecutive_failures` 与 `_streak_health_checked`）；
-  - `_note_failure`：跨阈值检查不再仅靠节流返回；节流分支增加 `and self._streak_health_checked`；
-    真正健康检查后置 True（保持 V1.3.2 0.5s×2 离线复测与 health_checks 逻辑计数）；
-  - `_escape`：`finish_all_failed()` 在探测全失败、`_record_escape` 前 `force_check=True` 做最终确认；
-    成功探测/健康块/inline/Pass 2 成功均走 `_reset_failure_streak()`；
-- `resilientdisk/readers.py`：`DEVICE_HARD_WINERRORS = ... | {31, 1110, 1117}`，未改 FATAL；
-- `resilientdisk/eventlog.py`：`_WINERROR_NAMES[1110] = "ERROR_MEDIA_CHANGED"`；
-- `resilientdisk/check.py`：新增 `CONCLUSION_UNKNOWN`、`INCOMPLETE_NEXT_STEP`、`UNVERIFIED_NEXT_STEP`；
-  `build_check_report` 计算 verified/escaped，`bad_percent` 用已验证口径；未完成→“无法判断”；
-  `render_check_markdown` 显示“坏块率（已验证）”“逃逸未验证跳过（不计入比例）”“不是已确认坏块”；
-- `resilientdisk/cli.py`：`_print_check_summary` 同口径输出与未完成/未验证警告；
-- `tests/test_v133_check_escape.py`（新增 11 项）；
-  `tests/test_v110_features.py::TestVersion` 版本断言同步 1.3.3；
-- 文档：`README.md`、`docs/DEVLOG.md`（3.19）、`docs/RELEASE_NOTES_V1.3.3.md`、`PROGRESS.md`（零补三）、
-  `AGENTS.md`、`docs/RELEASE_WORKFLOW.md`、本交接文件。
+- 代码：
+  - 新增 `resilientdisk/config_merge.py`（纯函数合并，最小试点）；
+  - `resilientdisk/cli.py`：import `config_merge`；`_scan_config` / `_check_config` 的合并体替换为
+    `config_merge.resolve_effective_config(..., command=...).config`，校验/错误文案未动；
+  - 版本号：`resilientdisk/__init__.py`、`pyproject.toml`、`version_info.txt`；
+  - **未改** `scan.py` / `check.py` / `readers.py` / `eventlog.py` / GUI / DB schema；
+- 测试：
+  - `tests/test_v134_config_guardrails.py`（4）：golden 比对与覆盖矩阵、CLI wrappers 与 resolver
+    逐字段一致、显式覆盖/`--no-image` 默认具体断言、command 推断/未知 command；
+  - `tests/test_v134_cli_smoke.py`（5）：`--version`、5 个子命令 `--help`、`scan --plan-only`
+    6 条关键行且不建 DB、check 合成镜像三档（健康/注意/备份）、报告文件名与 JSON 关键字段；
+  - `tests/test_v134_check_reverify.py`（3）：在线坏区后继续读健康尾部且不报 72% 类失真、
+    离线熔断报告未完成、check 与 scan 三档结论一致；
+  - `tests/golden/effective_config_v134.json`（26 entries，46,792 字节）；
+  - `tests/test_v110_features.py::TestVersion` 版本断言 1.3.4；
+- 文档：`README.md`、`docs/DEVLOG.md` 3.20、`PROGRESS.md` 零补四、
+  `docs/RELEASE_NOTES_V1.3.4.md`、`AGENTS.md`、`docs/RELEASE_WORKFLOW.md`、本交接文件。
 
-## 2. 验证记录（本机，2026-12-16）
-
-- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 316 tests — OK**
-  （`tests\.tmp\full_v133.log`）；
-- 构建：`build_exe.bat --skip-smoke`（日志 `tests\.tmp\build_v133.log`）；
-  - `resilientdisk.exe`：**2,308,589 字节**，SHA256
-    `C5E470FC755795B146F8A58A8D9E1890A42D536075ABBD207E231C4D9F8F1756`，
-    PE `FileVersion=1.3.3.0` / `ProductVersion=1.3.3.0`；
-  - onedir：`dist\resilientdisk\`，**27,812,680 字节**，**953 文件**（含 Tk/Tcl，无 logs/db）；
-  - zip：`dist\resilientdisk-V1.3.3-win64.zip`，**11,982,414 字节**，**954 条目 = 953 文件 + 1 目录**，
-    SHA256 `369CC109067F2C23ED2F3EC434E5258D4E189EF48E220677227CDC5A16FC08AF`；
-- 冻结版冒烟：`--version` → `ResilientDisk 1.3.3`；`--help` 与 `scan/check/resume/surgical --help`
-  退出 0；PE 版本 1.3.3.0；zip 解压到 `tests\.tmp\v133_extract`（953 文件、exe SHA 一致、`--version` 0）；
-- 冻结版合成 2 MiB 镜像：`check` 退出 0、`status=done`、`complete=true`、结论“健康”、
-  `bad=0`、`escaped_unverified=0`、2 份报告；`scan --gentle --final-surgical` 退出 0、
-  `status=done`、`bad_bytes=0`、镜像 SHA-256 与源一致；
-- **没有跑真实设备**；没有覆盖/移动 V1.3.2 旧证据目录。
-
-## 3. 旧真机证据（保持只读，不要覆盖/移动）
-
-- `D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\`
-  - bug 现场日志：`logs\resilientdisk_20261216_152910.log`（15 行，15:29:10 → 15:30:48）
-  - bug 现场报告：`ResilientDisk_Reports\check_20261216_152910\check-9-report.md/.json`
-  - 对照盘 K: scan #10（真掉盘，非本 bug）：`logs\resilientdisk_20261216_154642.log`、
-    `ResilientDisk_Reports\scan_20261216_154644\scan-10-report.*`
-  - 旧 bug 根因与证据完整描述已归档在 `docs/DEVLOG.md` 3.19 与 `PROGRESS.md` 零补三；
-- 不要覆盖/移动 `D:\ResilientDisk Releases\resilientdisk-V1.3.1-win64\`、`resilientdisk-V1.3.0-win64\`。
-
-## 4. 下一会话待办（用户手工真机复测）
-
-1. 确认 H: 是否恢复可用；**不要在未确认设备状态时反复读坏盘**；
-2. 用新目录/新 DB/新日志/新报告目录测试 V1.3.3 冻结版或在仓库源码下运行，不要污染旧 DB/日志/报告：
-   - 预期：当逃逸快速失败且健康检查确认离线时，DB `status=device_lost`、CLI 退出 3、
-     日志含 `WinError 1110` / `winerror_name=ERROR_MEDIA_CHANGED` 与 `health_offline>=1`、
-     `escaped_bytes` 不应是整段尾部；报告 `complete=false`、结论“无法判断”，不是 `done/健康`；
-   - 若设备在线只是物理坏区：应正常记录逃逸区间（check 单遍会单列“逃逸未验证跳过”，
-     不把它算作已验证坏块率；scan 模式启用 rescan 时仍交 Pass 2 补扫）；
-3. 把真机结果回填 `PROGRESS.md` / `README.md`（更新“待真机复测”状态），如再发现新问题请开新版本，
-   不要改已推 tag 指向；
-4. 如用户要上传 Gitee Release：zip 在 `dist\resilientdisk-V1.3.3-win64.zip`，
-   SHA256 见上（构建后 `dist` 不进 Git；本机旧 V1.3.2 zip 在重建 dist 时被清理，旧证据目录仍在）。
-
-## 5. 约束 / 项目规则
-
-- 先读 `AGENTS.md`（当前版本 V1.3.3、测试 316、标签流程）；硬规则：绝不写源设备、只读源盘；
-  修改底层 IO 不动 `fs/`；精确 vs 推断分开；`PROGRESS.md` 同步；发布按 `docs/RELEASE_WORKFLOW.md`；
-- SQLite 行是 `sqlite3.Row`，只有下标，没有 `.get()`；
-- 事件/日志规则：保留 V1.3.2 `confirmed_health_check` 0.5s×2 复测语义与 `health_checks` 逻辑计数；
-  同一失败串检查在线后仍按 interval 节流，不要重新引入每坏 4K/每探针强检；
-- 旧真机材料只读；新真机测试用新镜像/新报告目录/新 DB，不要覆盖旧版本证据；
-- 不联网、不常驻、不开机自启；源设备仍只请求 `GENERIC_READ`（健康检查 IOCTL 优先 `GENERIC_READ`，
-  被拒后才用 `access=0` 只读查询；LBA 0 用 `GENERIC_READ`）。
-
-## 6. 快速核对命令
+## 2. 快速核对命令
 
 ```powershell
 cd "D:\DeepSeek Harness工作区\ResilientDisk"
 git log --oneline -4
 git status --short
 python -m unittest discover -s tests -t tests -v
-Select-String tests\.tmp\full_v133.log -Pattern '^Ran |^OK$|^FAILED'
+Select-String tests\.tmp\full_v134.log -Pattern '^Ran |^OK$|^FAILED'
+python -c "import json; d=json.load(open(r'tests\golden\effective_config_v134.json',encoding='utf-8')); print(d['scenario_count'], len(d['entries'][0]['effective']['config']))"
 .\dist\resilientdisk\resilientdisk.exe --version
-Get-FileHash dist\resilientdisk-V1.3.3-win64.zip -Algorithm SHA256
-# 旧真机证据（只读）：
-Get-Content "D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\logs\resilientdisk_20261216_152910.log"
-Get-Content "D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\ResilientDisk_Reports\check_20261216_152910\check-9-report.md"
+Get-FileHash dist\resilientdisk-V1.3.4-win64.zip -Algorithm SHA256
+# 旧真机证据（只读，勿覆盖/移动）：
+Test-Path "D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\logs\resilientdisk_20261216_152910.log"
 ```
+
+## 3. 下一会话方向（V1.4.0 工程易用化重构）
+
+- V1.3.4 已把“CLI 显式 > 预设 > 内置默认”字段级合并抽到 `config_merge.resolve_effective_config`；
+  V1.4.0 可在此之上做工程易用化重构（例如拆 `cli.py`、YAML 配置等），但：
+  - 必须保持 26 场景 golden 逐字段一致，除非确认有意行为变更并同步更新 golden/文档；
+  - 必须保持 CLI 行为冒烟（版本/help/plan-only 关键行/check 三档/报告文件名与 JSON 字段）；
+  - 必须保持 check 复验护栏：在线继续、离线熔断、三档与 scan 一致；
+- V1.3.3/V1.3.4 真机复测仍待用户确认设备状态后进行，使用新目录/新 DB/新日志/新报告，
+  不要覆盖 `D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\` 等旧证据；
+  真机结果回填 `PROGRESS.md` / `README.md` 后再更新“待真机复测”状态；
+- 旧 V1.3.2 真机 bug 现场（H: check #9 scan #9，22.3GB 未验证尾部）证据路径保持在
+  `D:\ResilientDisk Releases\resilientdisk-V1.3.2-win64\`，详见 `docs/DEVLOG.md` 3.19 与
+  `PROGRESS.md` 零补三；V1.3.3 修复见 DEVLOG 3.19，V1.3.4 复验/护栏见 DEVLOG 3.20。
+
+## 4. 约束 / 项目规则
+
+- 先读 `AGENTS.md`（当前版本 V1.3.4、测试 328、标签流程）；硬规则：绝不写源设备、只读源盘；
+  修改底层 IO 不动 `fs/`；精确 vs 推断分开；`PROGRESS.md` 同步；发布按 `docs/RELEASE_WORKFLOW.md`；
+- SQLite 行是 `sqlite3.Row`，只有下标，没有 `.get()`；
+- V1.3.4 无行为变更：后续重构不要顺手改 CLI 默认值/校验文案/报告 JSON 字段；
+- 不联网、不常驻、不开机自启；源设备仍只请求 `GENERIC_READ`（健康检查 IOCTL 优先 `GENERIC_READ`，
+  被拒后才用 `access=0` 只读查询；LBA 0 用 `GENERIC_READ`）。

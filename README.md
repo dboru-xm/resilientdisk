@@ -1,8 +1,8 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.3.3**（check 逃逸误判修复：跨阈值健康检查不再被节流吞掉、逃逸退出前最终健康确认、
-`ERROR_MEDIA_CHANGED(1110)` 诊断、体检报告区分已验证坏块与逃逸未验证跳过）
+当前版本：**V1.3.4**（PATCH：纯测试护栏 + 最小配置合并试点，无 CLI 行为变化；
+锁定 5 档预设 × 常见覆盖的 effective config golden 快照，为 V1.4.0 工程易用化重构建立护栏）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -41,6 +41,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
 - [边界与忠告](#边界与忠告)
+- [V1.3.4 变更](#v134-变更)
 - [V1.3.3 变更](#v133-变更)
 - [V1.3.2 变更](#v132-变更)
 - [V1.3.1 变更](#v131-变更)
@@ -121,7 +122,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.3.3-win64.zip`，解压到**非源盘**目录
+1. 从 Releases 下载 `resilientdisk-V1.3.4-win64.zip`，解压到**非源盘**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
 3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
@@ -691,6 +692,34 @@ mountvol /R
 
 ---
 
+## V1.3.4 变更
+
+- **定位：纯护栏 + 最小试点，无 CLI 行为变化。** V1.3.4 是 V1.4.0 工程易用化重构前的
+  PATCH 版本：不改命令分发、不拆 `cli.py`、不改 `scan.py` 健康判定/逃逸/熔断状态机、
+  不改 GUI、不加 YAML、不改 DB schema；
+- **最小试点（`resilientdisk/config_merge.py`）**：把“CLI 显式 > 预设 > 内置默认”的字段级
+  合并抽成独立纯函数 `resolve_effective_config`（返回 `EffectiveConfig`，含 `ScanConfig` 与
+  image/final-surgical 等有效开关），`cli._scan_config` / `cli._check_config` 只保留原校验与
+  错误文案并调用它。重构前后对 26 个场景逐字段比较完全一致，CLI 行为不变；
+- **参数合并 golden 快照（`tests/golden/effective_config_v134.json`）**：5 档预设
+  （quick-check / standard-check / conservative-scan / gentle-rescue / very-slow-rescue）×
+  常见覆盖，共 **26 个场景**：每档 `base`、`explicit_core`（block-size/timeout/slow-ms/
+  cooldown/retries 显式覆盖）、`image_on`、`explicit_plus_image`；scan 预设另加
+  `no_image_cancel`（make-image 与 no-image 同给）和 `inline_final_toggle`
+  （inline-surgical/final-surgical）。每条快照含 argv、command、33 个 `ScanConfig` 字段、
+  image_enabled/image_path/final_surgical 有效开关；后续重构必须逐字段一致；
+- **CLI 行为冒烟护栏**：`--version`；check/scan/resume/surgical/verify `--help` 退出码 0；
+  `scan --plan-only` 关键输出行且不创建 DB；check 对合成镜像端到端三档结论
+  （健康/注意/建议尽快备份）；体检报告文件名与 JSON 关键字段；
+- **check 修复复验**：用合成镜像复验 V1.3.3：在线遇到连续坏块时继续读取健康尾部、不误熔断，
+  报告已验证坏块与逃逸未验证分开、坏块率不再 72% 类失真；离线正确 `device_lost`、退出 3、
+  报告未完成“无法判断”；同一合成场景 check 与 scan 三档结论一致。**未发现 check 复验异常，
+  本版未改 check / scan 行为**；
+- **测试与版本**：新增 `tests/test_v134_config_guardrails.py`（4）、
+  `tests/test_v134_cli_smoke.py`（5）、`tests/test_v134_check_reverify.py`（3），共 **12 项**；
+  全量 **328 项通过**；版本 1.3.4（`FileVersion 1.3.4.0`），新增 annotated tag `v1.3.4`；
+  本版仍只经过合成/单元测试，真机复测状态见 `docs/HANDOFF_NEXT_SESSION.md`。
+
 ## V1.3.3 变更
 
 - **背景（真实 H: check #9）**：标准体检约 8.07 GB 后设备连续返回 `ERROR_MEDIA_CHANGED(1110)`；
@@ -870,7 +899,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（316 项）
+# 全量测试（328 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -878,8 +907,8 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.3.3-win64.zip
-Get-FileHash dist\resilientdisk-V1.3.3-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.3.4-win64.zip
+Get-FileHash dist\resilientdisk-V1.3.4-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在

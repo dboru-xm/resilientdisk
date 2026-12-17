@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.3.4**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.4.0**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -22,7 +22,7 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **328** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **350** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -46,7 +46,15 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
   V1.3.4 新增 `config_merge`（effective config 字段级合并纯函数，最小试点）；
   `eventlog` 提供异步结构化日志（`logs/resilientdisk_*.log`），
   只记状态跃迁与关键异常。
-- 数据目录：`%LOCALAPPDATA%\ResilientDisk`（`--db` / `RESILIENTDISK_DATA` 可覆盖）。
+  V1.4.0 新增 `paths.PathResolver`（统一可携带数据根目录）；`cli.py` 拆为兼容 façade +
+  `cli_parser.py`（argparse）/`cli_dispatch.py`（17 命令 `DISPATCH`）/`cli_commands.py`/
+  `cli_wizard.py`/`cli_support.py`（共享 helper 与可变状态）。
+- 数据目录（V1.4.0 起）：`<data_root>` 统一放 `resilientdisk.db`、`scans/<id>/plan.jsonl`、
+  `ResilientDisk_Reports/`、`ResilientDisk_Images/`、`logs/`；优先级
+  `--data-dir` > `RESILIENTDISK_DATA` > 默认（冻结 exe 同目录 / 源码运行 CWD）。
+  `--db` 只覆盖 DB（父目录仍为 data_dir/scans），`--output-dir/--out` 只覆盖单次报告，
+  `RESILIENTDISK_LOG_DIR` 只覆盖日志目录；只读根目录尽早退出 2 提示 `--data-dir`，不静默回退
+  `%LOCALAPPDATA%`；旧 AppData DB 仅提示、不自动迁移/合并。
 - 环境变量：`RESILIENTDISK_DATA`、`RESILIENTDISK_LOG_DIR`、`RESILIENTDISK_NO_OPEN`、
   `RESILIENTDISK_TEST_TMP`。
 - 坐标：所有偏移为目标区域相对字节偏移，`LBA = offset / sector_size`。
@@ -132,6 +140,20 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
     `test_v134_config_guardrails.py` 4、`test_v134_cli_smoke.py` 5、
     `test_v134_check_reverify.py` 3；复验 V1.3.3 check 在线继续/离线熔断/三档与 scan 一致，
     未发现异常，未改 check/scan 行为。全量 **328** 项通过。DEVLOG 3.20。
+17. V1.4.0（MINOR，向后兼容，只做两件最小变动）：① 可携带数据根目录（`resilientdisk/paths.py`
+    的 `PathResolver`）：所有持久数据统一在 `<data_root>`，优先级 `--data-dir` >
+    `RESILIENTDISK_DATA` > 默认（冻结 exe 同目录 / 源码运行 CWD）；`--db`（父目录作为
+    data_dir/scans）、`--output-dir/--out`、`RESILIENTDISK_LOG_DIR` 兼容；只读根目录在任何
+    扫描/写入前退出 2 提示 `请用 --data-dir 指定可写目录`，不静默回退；`--version/--help` 不写；
+    GUI 默认镜像/报告路径共用 resolver；旧 AppData DB 不自动迁移/合并、仅打印一次提示（doctor
+    也提示）。② CLI 结构最小拆分：`cli.py` 兼容 façade（旧名字重导出 + `_LAST_SCAN_ID`/
+    `_LAST_REPORT_DIR`/`_GHOST_LETTER_HINT_SHOWN`/`_MOUNTVOL_SCRUB_DONE` 等共享状态经
+    `cli_support.py` 转发，旧 monkeypatch 也转发到实现模块），拆出 `cli_parser.py`、
+    `cli_dispatch.py`（17 命令显式 `DISPATCH`，无参数仍走 `cmd_gui`）、`cli_commands.py`、
+    `cli_wizard.py`、`cli_support.py`；`args.func` 兼容。不改 `scan.py` 状态机、`check.py` 口径、
+    DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/校验文案。golden
+    `effective_config_v134.json` 逐字段不变（0 mismatch，文件未改）；新增
+    `test_v140_paths.py` 14 项 + `test_v140_cli_split.py` 8 项，全量 **350** 项通过。DEVLOG 3.21。
 
 ## 统计口径
 
@@ -172,7 +194,7 @@ python -m resilientdisk scan --volume G --gentle --make-image D:\rescue\G.img --
 python -m resilientdisk verify 1
 python -m resilientdisk resume --latest   # 续传最近未完成（或 resume 无参交互选择）
 python -m unittest discover -s tests -t tests -v
-.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.3.4 含 tkinter）
+.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.4.0 含 tkinter）
 ```
 
 ## 已知问题
@@ -188,8 +210,8 @@ python -m unittest discover -s tests -t tests -v
   离线后有 0.5s 复测（最多 2 次）；但仍无法排除极端设备触发软复位。`pnputil` 返回 50/3010 时
   需要手动拔插或重启 Windows；不想承担可用旧命令 `scan --gentle --make-image PATH`
   （不带 `--inline-surgical --final-surgical`）。
-- V1.3.4 的 golden 快照锁定现有 effective config；后续 V1.4.0 重构必须逐字段一致
-  （仅确认行为有意变更后才更新 golden 并记录原因）。
+- V1.3.4 的 golden 快照锁定现有 effective config；V1.4.0 拆分后仍逐字段一致
+  （文件未修改；仅确认行为有意变更后才更新 golden 并记录原因）。
 - 未签名发布：SmartScreen 可能提示“未知发布者”，签名工作流见
   `.github/workflows/release-signing.yml`（待 SignPath OSS 审核）。
 
@@ -201,6 +223,7 @@ python -m unittest discover -s tests -t tests -v
 - `docs/PHASE1-2-ACCEPTANCE.md`：阶段一/二逐项验收对照（历史文档）。
 - `PROGRESS.md`：V1.3.4 / V1.3.3 / V1.3.2 / V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
 - `docs/RELEASE_WORKFLOW.md`：版本 tag 与发布流程（tag 不可变、交付即推、展示层合并小版本）。
+- `docs/RELEASE_NOTES_V1.4.0.md`：V1.4.0 Release 说明（可携带数据根目录 + CLI 结构最小拆分）。
 - `docs/RELEASE_NOTES_V1.3.4.md`：V1.3.4 Release 说明（纯护栏 + 最小配置合并试点、golden 快照、复验结果）。
 - `docs/RELEASE_NOTES_V1.3.3.md`：V1.3.3 Release 说明（check 逃逸误判修复、测试、发布包）。
 - `docs/RELEASE_NOTES_V1.3.2.md`：V1.3.2 Release 说明（健康判定修复、真实 scan #8 复盘、发布包）。

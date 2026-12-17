@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
 > 更新时间：2026-12-17
-> 版本：**V1.3.4**
+> 版本：**V1.4.0**
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -24,8 +24,13 @@
 > **V1.3.4** 为 V1.4.0 工程易用化重构前的**纯护栏 + 最小试点（PATCH，无 CLI 行为变化）**：
 > 复验 V1.3.3 check 修复无异常；新增 `config_merge.resolve_effective_config` 字段级合并纯函数、
 > 5 档预设 × 常见覆盖 26 场景 effective config golden、CLI 冒烟与 check 复验测试共 12 项；
-> **328 项测试通过**，已打包 `resilientdisk-V1.3.4-win64.zip`。发布标签流程见 `docs/RELEASE_WORKFLOW.md`；
-> 旧 tag 不改写；V1.3.3 真机复测状态不变（仍待真机）。
+> **328 项测试通过**，已打包 `resilientdisk-V1.3.4-win64.zip`。
+> **V1.4.0** 为 MINOR、向后兼容：只做 **可携带数据根目录（PathResolver / 统一布局）** 与
+> **CLI 结构最小拆分（纯机械、零行为变化）** 两件最小变动；不改 `scan.py` 状态机、`check.py`
+> 结论口径、DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/校验文案；不做 YAML 配置、
+> ModeSpec/StageSpec、GUI 目录选择器、旧 AppData DB 自动迁移；新增 22 项测试，全量 **350 项通过**，
+> golden `effective_config_v134.json` 逐字段不变；V1.3.3 check 修复仍**待真机复测**。
+> 发布标签流程见 `docs/RELEASE_WORKFLOW.md`；旧 tag 不改写。
 
 ## 一、状态总览
 
@@ -65,10 +70,111 @@
 | **V1.3.2**：健康判定修复（诊断字段 / CHECK_VERIFY access=0 回退 / 离线复测 / inline 节流） | ✅ 完成（已打包 `v1.3.2`） |
 | **V1.3.3**：check 逃逸误判修复（跨阈值必检 / 退出前最终确认 / 1110 诊断 / 体检已验证与未验证口径） | ✅ 完成（已打包 `v1.3.3`） |
 | **V1.3.4**：纯护栏 + 最小试点（config_merge 字段级合并 / golden 26 场景 / CLI 冒烟 / check 复验，无 CLI 行为变化） | ✅ 完成（已打包 `v1.3.4`） |
-| 自动化测试 | ✅ **328 项通过**（V1.3.3 的 316 + V1.3.4 新增 12） |
-| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4` 按 `docs/RELEASE_WORKFLOW.md` 推送（提交与 tag 见零补四节） |
+| **V1.4.0**：可携带数据根目录（PathResolver / 统一布局 / 只读早退 2 / 旧库仅提示） | ✅ 完成（task 1 独立提交） |
+| **V1.4.0**：CLI 结构最小拆分（parser/dispatch/commands/wizard/support + façade 共享状态） | ✅ 完成（task 2 独立提交） |
+| 自动化测试 | ✅ **350 项通过**（328 + V1.4.0 新增 22） |
+| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4` 按 `docs/RELEASE_WORKFLOW.md` 推送；`v1.4.0` 见零补五节 |
 | Gitee Release 附件 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零补五、V1.4.0：可携带数据根目录 + CLI 结构最小拆分（2026-12-17）
+
+### 1. 定位与结论
+
+- **MINOR，向后兼容**：只做两件最小变动，不改 `scan.py` 健康判定/逃逸/熔断/4K 状态机、不改
+  `check.py` 结论口径、不改 DB schema、不改报告 JSON 字段、不改 GUI 交互布局、不改 CLI 默认配置值/
+  校验文案；不做 YAML 配置、ModeSpec/StageSpec、GUI 目录选择器、旧 AppData DB 自动迁移（留待后续）。
+- **两步独立提交、独立验证**：task 1 `624bbbd feat(paths): ...`（PathResolver / 统一数据根目录），
+  task 2 `5f9bba3 refactor(cli): ...`（CLI 结构最小拆分）；task 1 全量 342 项通过后才做 task 2，
+  task 2 后全量 **350** 项通过、golden 逐字段不变（文件未修改）。
+- 旧真机证据目录只读未动；V1.3.3 check 修复仍**待真机 H: 复测**，本版未跑真实设备、不宣称实机通过。
+
+### 2. 任务 1：可携带数据根目录（`resilientdisk/paths.py`）
+
+- 统一布局：`<data_root>/resilientdisk.db`、`scans/<scan_id>/plan.jsonl`、
+  `ResilientDisk_Reports/`、`ResilientDisk_Images/`、`logs/`；所有默认路径来自同一个 `PathResolver`。
+- 根目录优先级：CLI `--data-dir PATH` > `RESILIENTDISK_DATA` 环境变量 > 默认；
+  默认冻结 exe = `Path(sys.executable).resolve().parent`，源码运行 = CWD（不用 python.exe）。
+- 兼容：`--db PATH` 只覆盖 DB、父目录沿用 data_dir/scans 语义；`--output-dir/--out` 覆盖单次报告；
+  `RESILIENTDISK_LOG_DIR` 覆盖日志目录。`Store`/`eventlog` 默认值、CLI 的报告/镜像/日志、GUI 默认
+  镜像/报告路径均改用同一 resolver；保留不把报告/镜像写回源卷的检查。
+- 只读/无写权限根目录：`ensure_writable()` 在 main 解析参数后、任何扫描/写入前做真实写入探针，
+  失败退出 **2** 并提示“请用 --data-dir 指定可写目录”；不静默回退 `%LOCALAPPDATA%`；
+  `--version/--help` 不写文件、不要求可写；`devices/volumes` 只读不检测，`doctor` 自检并提示。
+- 旧 AppData DB：不自动成为默认、不自动读取/合并/迁移；新位置无 DB 且旧库存在时打印一次明确提示
+  （进程级状态 `_LEGACY_DB_HINT_SHOWN`；`doctor` 也显示）；可用 `--data-dir`/`RESILIENTDISK_DATA`/`--db`
+  显式指向旧目录，旧 DB schema 原样可读。
+- 新增 `tests/test_v140_paths.py` **14 项**：PathResolver frozen/source、显式 `--data-dir`、环境变量、
+  默认 exe 目录、只读目录报错 2、旧 `--db`/`--output-dir`/日志 env 兼容、路径都在 root 下；
+  CLI check 端到端在 `<data_root>` 落 DB/计划/报告/镜像/日志且不写 CWD/被覆盖的 env 目录；
+  旧 AppData DB 不自动合并并只提示一次；GUI 默认镜像/报告路径来自新 resolver。
+- 文件：`resilientdisk/paths.py`（新）、`cli.py`、`eventlog.py`、`gui.py`、`store.py`、
+  `tests/test_v140_paths.py`（新）、`tests/test_cli.py`（隔离 `RESILIENTDISK_DATA` 泄漏）、
+  `tests/test_v130_features.py`、`tests/test_wizard.py`（默认路径/提示断言随 resolver 更新）。
+- 冒烟发现并修复：`tempfile.mkstemp` 在只读系统目录（`C:\Program Files`）会长时间阻塞；
+  `_probe_writable_directory` 改为唯一文件名 `open(..., "xb")` 真实写入探针并立即删除，
+  同一只读目录现在立即 PermissionError → `DataRootError` → 退出 2 提示 `--data-dir`。
+
+### 3. 任务 2：CLI 结构最小拆分（纯机械，零行为变化）
+
+- `cli.py` = 兼容 façade：`main()` + 旧名字重导出；`_LAST_SCAN_ID`/`_LAST_REPORT_DIR`/
+  `_GHOST_LETTER_HINT_SHOWN`/`_MOUNTVOL_SCRUB_DONE`/`_LEGACY_DB_HINT_SHOWN` 实际在
+  `cli_support.py`，经模块级 `__getattr__/__setattr__/__delattr__` 转发为可读写入口；旧测试对
+  `cli.*` 的 mock.patch 同步转发到实现模块（既有测试全部不改语义通过）。
+- `cli_parser.py` = 全部 argparse（`build_parser`，`set_defaults(func=DISPATCH[...])` 保留 `args.func`）；
+  `cli_dispatch.py` = 显式 `DISPATCH` 覆盖 17 个命令（devices, volumes, bind, scan, check, resume,
+  surgical, verify, scans, info, files, cluster, compare, report, visualize, doctor, wizard），
+  无参数入口仍走 `cmd_gui()` 不在表；`cli_commands.py` = 命令实现统一收纳；
+  `cli_wizard.py` = 原文本向导；`cli_support.py` = 共享 helper（输出/进度/防呆/reset/日志/路径/
+  config wrapper）与可变状态。未引入 ModeSpec/StageSpec，未改任何命令业务逻辑/默认值/校验文案。
+- 新增 `tests/test_v140_cli_split.py` **8 项**：17 命令注册表/`args.func`、façade 旧名字与模块位置、
+  共享状态读写转发、旧 monkeypatch 转发、check 后 GUI 可读 `cli._LAST_REPORT_DIR`、plan-only 清状态、
+  wizard `_LAST_SCAN_ID` 共享、无参数仍走 `cmd_gui`。
+- 文件：`resilientdisk/cli.py`（façade）、`cli_parser.py`、`cli_dispatch.py`、`cli_commands.py`、
+  `cli_wizard.py`、`cli_support.py`（均新）、`tests/test_v140_cli_split.py`（新）。
+
+### 4. 测试、版本与发布（V1.4.0）
+
+- task 1 后：`Ran 342 tests — OK`（日志 `tests\.tmp\full_v140_t1.log`；328 + 14）。
+- task 2 后：`Ran 350 tests — OK`（日志 `tests\.tmp\full_v140_t2.log`；328 + 22）。
+- 只读探针修复/构建后最终全量：`Ran 350 tests — OK`（日志 `tests\.tmp\full_v140_final.log`）。
+- golden：`tests/golden/effective_config_v134.json` 未修改，`git diff` 0 行；26 场景
+  `cli_baseline_equal=True`、0 mismatch（328/342/350 三个全量点均通过）。
+- 版本号：`resilientdisk.__version__ = "1.4.0"`、`pyproject.toml version = "1.4.0"`、
+  `version_info.txt` `(1,4,0,0)` / `1.4.0.0`；版本断言测试同步（`tests/test_v110_features.py`、
+  `tests/test_v134_cli_smoke.py`）。golden 内 `tool_version=1.3.4` 为冻结快照字段，不改。
+- 文档：`README.md`、`docs/DEVLOG.md` 3.21、`docs/RELEASE_NOTES_V1.4.0.md`、`docs/HANDOFF_NEXT_SESSION.md`、
+  `AGENTS.md`、`docs/RELEASE_WORKFLOW.md`、本节。
+- 构建与冻结版冒烟记录见下方（已打包；tag `v1.4.0` 提交见 `git log` / `docs/RELEASE_WORKFLOW.md`）。
+
+#### 构建与发布（V1.4.0）
+
+- 构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`；日志 `tests\.tmp\build_v140.log`）；
+
+| 项目 | 结果 |
+|---|---|
+| exe | `dist\resilientdisk\resilientdisk.exe`，**2,332,449 字节**，`FileVersion/ProductVersion=1.4.0.0` |
+| exe SHA256 | `E5BC1B4253043E327CF3A9D363A28AFA3CF844A3231102AE116F43DEEE699D04` |
+| onedir 目录 | `dist\resilientdisk\`，**27,844,368 字节**，**953 个文件**（含 Tk/Tcl、最新 README/LICENSE、`fix_drive_letter.bat`，无 logs/db） |
+| 发布包 | `dist\resilientdisk-V1.4.0-win64.zip`，**12,008,121 字节**，**954 条目 = 953 文件 + 1 目录** |
+| 发布包 SHA256 | `4C35164DA4C6203706CCCF69DF0D0C8ACE4BAABCB780EEC27A7094CD42960C0C` |
+
+- 冻结版冒烟（`tests\.tmp\frozen_v140_smoke.log`，**20 项 PASS**）：临时复制 exe 目录到可写目录
+  `tests\.tmp\v140_frozen\writable_pkg`，从另一 CWD 运行：`--version` → `ResilientDisk 1.4.0`；
+  `--help` 含 17 子命令；`--version/--help` 前后 exe 目录快照一致（不写）；带只读 `--data-dir` 的
+  `--version`/`check --help` 仍退出 0；`scan --plan-only` 6 条关键行、不建 DB、日志在 data-dir、CWD 空；
+  `check` 端到端默认根目录 = exe 同目录：DB/计划/报告/日志/镜像目录均落 exe 同目录、CWD 未写，
+  报告 `tool.version=1.4.0/report_type=check/status=done/complete=true/结论=健康`、DB `report_dir` 在根内；
+  `scan --make-image <根>\ResilientDisk_Images\frozen_scan.img` 退出 0、镜像前缀与源一致、DB scan #2 done；
+  `check --data-dir "C:\Program Files"`（真实只读目录）退出 2、stderr 含“请用 --data-dir 指定可写目录”、
+  CWD 无写入；zip 解压 `tests\.tmp\v140_extract` 953 文件、exe SHA 一致、`--version` 0。
+- 说明：沙箱无法对工作区目录改 ACL（icacls 被拒绝），只读**默认 exe 目录**由单测 mock 探针覆盖；
+  真实只读目录经 `--data-dir C:\Program Files` 验证同一 `ensure_writable` 路径。
+- 提交/标签/推送：按 `docs/RELEASE_WORKFLOW.md` 将文档/版本/构建记录提交为 release 提交、创建 annotated
+  tag `v1.4.0`、推送 `master` 与 `refs/tags/v1.4.0`（具体提交哈希/推送结果见第七节或 `git log`）；
+  旧 tag 全部不动；Gitee Release 附件 / GitHub Release 命令见第七节。
+
+---
 
 ## 零补四、V1.3.4：纯护栏 + 最小配置合并试点（2026-12-17）
 

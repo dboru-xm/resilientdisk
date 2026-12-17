@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.3.4**（2026-12-17）。
+> 当前版本：**V1.4.0**（2026-12-17）。
 
 ---
 
@@ -40,6 +40,8 @@
 | 健康判定修复（V1.3.2） | 实测 scan #8 的 51 次 `[LOST]` 复盘 | ✅ `HealthCheck` 诊断字段、CHECK_VERIFY `access=0` 回退、离线 0.5s×2 复测、inline 块内健康检查节流 |
 | check 逃逸修复（V1.3.3） | 实测 check scan #9 的“坏块后 20GB 全判坏”复盘 | ✅ 失败串跨阈值必做健康检查、逃逸退出前最终健康确认、1110 诊断、体检报告已验证/逃逸未验证分离；待真机复测 |
 | 护栏与最小试点（V1.3.4） | V1.4.0 工程易用化重构前建立测试护栏 | ✅ effective config golden（5 档 × 26 场景）、CLI 冒烟、check 复验；`config_merge.resolve_effective_config` 字段级合并纯函数，CLI 行为不变 |
+| 可携带数据根目录（V1.4.0） | DB/计划/报告/镜像/日志统一，可指定根目录，只读尽早失败 | ✅ `paths.PathResolver` / `--data-dir` / `--db` / `--output-dir` / `RESILIENTDISK_LOG_DIR`；默认冻结 exe 同目录、源码 CWD；只读根目录退出 2 提示 `--data-dir`；旧 AppData DB 仅提示不迁移 |
+| CLI 结构最小拆分（V1.4.0） | façade 兼容旧名字与共享状态，零行为变化 | ✅ `cli_parser/cli_dispatch/cli_commands/cli_wizard/cli_support` + `cli.py` façade；17 命令注册表；golden 逐字段不变 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -49,6 +51,20 @@
 
 ### 1.2 版本历史
 
+- **V1.4.0（2026-12-17）**：MINOR、向后兼容，只做两件最小变动：① **可携带数据根目录**：
+  新增 `resilientdisk/paths.py` 的 `PathResolver`，所有持久数据统一在 `<data_root>/`
+  （`resilientdisk.db`、`scans/<id>/plan.jsonl`、`ResilientDisk_Reports/`、
+  `ResilientDisk_Images/`、`logs/`）；优先级 `--data-dir` > `RESILIENTDISK_DATA` > 默认
+  （冻结 exe 同目录 / 源码运行 CWD）；`--db`（父目录作为 data_dir/scans）、`--output-dir/--out`、
+  `RESILIENTDISK_LOG_DIR` 兼容；只读根目录在任何扫描/写入前退出 2 提示
+  `请用 --data-dir 指定可写目录`，不静默回退 `%LOCALAPPDATA%`；`--version/--help` 不写；
+  GUI 默认镜像/报告路径共用 resolver；旧 AppData DB 不自动迁移/合并，仅提示一次可显式指定。
+  ② **CLI 结构最小拆分**：`cli.py` 保留入口 `main()` 与兼容 façade（旧名字重导出 +
+  可读写共享状态转发），拆出 `cli_parser.py`（argparse）、`cli_dispatch.py`（17 命令显式
+  `DISPATCH`）、`cli_commands.py`、`cli_wizard.py`、`cli_support.py`；`args.func` 兼容；
+  不改 `scan.py` 状态机、`check.py` 口径、DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/
+  校验文案。新增 22 项测试（`test_v140_paths.py` 14 + `test_v140_cli_split.py` 8），全量 **350** 项；
+  golden `effective_config_v134.json` 逐字段不变；真机状态仍为“V1.3.3 check 修复待真机复测”。
 - **V1.3.4（2026-12-17）**：纯护栏 + 最小试点，**无 CLI 行为变化**。复验 V1.3.3 check
   修复（在线继续读健康尾部 / 离线熔断 / 三档与 scan 一致），未发现异常；新增
   `config_merge.resolve_effective_config` 纯函数抽出“CLI 显式 > 预设 > 内置默认”字段级合并，
@@ -978,13 +994,87 @@ V1.3.4 是 V1.4.0 工程易用化重构前的 PATCH 版本，只做三件事：
 
 ---
 
+### 3.21 V1.4.0：可携带数据根目录 + CLI 结构最小拆分（MINOR，向后兼容）
+
+#### 定位与边界
+
+V1.4.0 只做两件最小变动：① 可携带数据根目录（统一 `PathResolver` / 布局）；
+② CLI 结构纯机械拆分（零行为变化）。**不改** `scan.py` 健康判定/逃逸/熔断/4K 状态机、
+`check.py` 结论口径、DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/校验文案；
+不做 YAML 配置、ModeSpec/StageSpec、GUI 目录选择器、旧 AppData DB 自动迁移（留待后续）。
+两步各自独立提交、独立全量验证；golden `tests/golden/effective_config_v134.json` 逐字段不变
+（0 mismatch，文件未修改）。
+
+#### 1. 可携带数据根目录（`resilientdisk/paths.py`）
+
+统一布局（`<data_root>` 下）：`resilientdisk.db`、`scans/<scan_id>/plan.jsonl`、
+`ResilientDisk_Reports/`、`ResilientDisk_Images/`、`logs/`。
+
+- **根目录优先级**：CLI `--data-dir PATH` > 环境变量 `RESILIENTDISK_DATA` > 默认。
+  默认：冻结 exe = `Path(sys.executable).resolve().parent`（exe 同目录）；源码运行 = 当前工作目录
+  CWD（绝不用 `sys.executable`，那是 python.exe）。`--data-dir` 可放在子命令前后。
+- **兼容保留**：`--db PATH` 只覆盖 DB 文件，其父目录沿用原语义作为 `data_dir` / `scans` 目录；
+  `--output-dir` / `--out` 只覆盖单次报告目录；`RESILIENTDISK_LOG_DIR` 只覆盖日志目录。
+- **只读/无写权限根目录**：`PathResolver.ensure_writable()` 在 `main()` 解析参数后、任何扫描/写入前
+  实际创建并写探针文件（还需通过 `os.access`）探测根目录与关键子目录；失败抛 `DataRootError`，
+  CLI 在 stderr 打印错误并返回 **退出码 2**，提示 `请用 --data-dir 指定可写目录`；不静默回退
+  `%LOCALAPPDATA%`。`--version/--help` 由 argparse 在检测前直接退出，不写文件、不要求可写；
+  `devices/volumes` 只读不检测，`doctor` 自检并显示可写性/提示而不强制失败。
+- **日志**：`eventlog.default_log_dir()` 改为 `PathResolver.from_environment().logs_dir`；CLI 各命令启动
+  日志时显式传 `<data_root>/logs`（`_start_event_log`），不再走 `%LOCALAPPDATA%` 回退；日志目录若落在
+  正在抢救的源盘上则本次不写日志并警告（保留不写源卷的防呆）。低层 `eventlog.start(path=None,
+  avoid_drive=...)` 的旧 API 参数保留。
+- **Store/GUI 共用**：`store.default_data_dir/default_db_path` 改用 `PathResolver`；CLI 所有 `Store(...)`
+  都从本次 `args._paths` 取 `db_path`（`--data-dir` 对 DB/计划生效）；`_new_report_dir` /
+  `_resolve_report_dir`、
+  `_ask_image_path`、surgical 默认镜像目录、`gui.default_image_path/default_report_dir` 共用同一 resolver。
+  默认路径显示随新 root 变化（源码运行仍为 CWD，冻结版从 CWD 相对路径改为 exe 同目录）。
+  报告/镜像写回源卷的既有检查保留（`_check_image_location`、cmd_scan/check 的报告目录防呆、向导源盘校验）。
+- **旧 AppData DB**：`%LOCALAPPDATA%\ResilientDisk\resilientdisk.db` 不再默认、不自动读取/合并/迁移；
+  新位置无 DB 且旧库存在时（未 `--db` 覆盖）打印一次明确提示（进程级 `_LEGACY_DB_HINT_SHOWN`），
+  说明可用 `--data-dir`/`RESILIENTDISK_DATA`/`--db` 显式指向旧目录；`doctor` 总是显示该提示。
+  旧 DB schema 原样可读。
+- **测试**：新增 `tests/test_v140_paths.py` **14 项**（PathResolver frozen/source 默认、优先级、
+  `--db`/`--output-dir`/日志 env 兼容、路径都在 root 下、只读报错 2、`--version/--help` 不写、
+  CLI check 端到端在 `<data_root>` 落 DB/计划/报告/镜像/日志且不污染 CWD/环境变量目录、
+  旧 AppData DB 不自动合并并提示一次、GUI 默认镜像/报告路径跟随 resolver）。
+
+#### 2. CLI 结构最小拆分（纯机械，零行为变化）
+
+- `cli.py`：仅入口 `main()` + 兼容 façade（旧名字重导出）。`_LAST_SCAN_ID`、`_LAST_REPORT_DIR`、
+  `_GHOST_LETTER_HINT_SHOWN`、`_MOUNTVOL_SCRUB_DONE`、`_LEGACY_DB_HINT_SHOWN` 等可变状态实际位于
+  `cli_support.py`，`cli` 模块通过自定义 `ModuleType.__getattr__/__setattr__/__delattr__` 把
+  `cli.*` 读写转发到共享状态；对 `cli._can_prompt/_open_target/_timestamp/reopen_reader/...` 的
+  既有 mock.patch 也同步到实现模块（保证旧测试/GUI 入口继续有效）。
+- `cli_parser.py`：全部 argparse 定义（`build_parser()`）；`--data-dir` 仅在 common/root 新增，
+  其余参数/默认值/校验文案与 V1.3.4 一致；`set_defaults(func=DISPATCH[...])` 保持 `args.func` 兼容。
+- `cli_dispatch.py`：显式 `DISPATCH` 注册表覆盖全部 **17** 个子命令：
+  `devices, volumes, bind, scan, check, resume, surgical, verify, scans, info, files, cluster,
+  compare, report, visualize, doctor, wizard`；无参数入口 `cmd_gui()` 不在表内（仍由 `main([])` 调用）。
+  `READ_ONLY_COMMANDS={devices,volumes,doctor}` 供数据根目录早检豁免。
+- `cli_commands.py`：原 `cmd_*` 与命令专用 helper 统一收纳（领域细拆留待后续）。
+- `cli_wizard.py`：原文本向导逻辑（`cmd_wizard/_wizard_body/_scan_args_for/_ask_image_path/...`）；
+  通过动态 `cli.main` 转发，测试 patch `cli.main`/`cli.cmd_wizard` 仍生效。
+- `cli_support.py`：共享 helper（输出/进度/防呆/reset/日志/路径/配置合并 wrapper 等）与共享状态。
+- **测试**：新增 `tests/test_v140_cli_split.py` **8 项**（17 命令注册表与 parser `args.func` 兼容、
+  façade 旧名字/模块位置、共享状态读写转发、旧 monkeypatch 转发、check 后 GUI 可读
+  `cli._LAST_REPORT_DIR`、plan-only 清空状态、wizard `_LAST_SCAN_ID` 共享、无参数仍走 `cmd_gui`）。
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 350 tests — OK**（328 + 22；
+  日志 `tests\.tmp\full_v140_t1.log` / `full_v140_t2.log`）。两步各自独立提交：
+  task 1 = `feat(paths): ...`，task 2 = `refactor(cli): ...`（见 `git log` 与 `PROGRESS.md`）。
+  真机状态不变：V1.3.3 check 修复仍**待真机 H: 复测**；本版未跑真实设备。
+
+---
+
 ## 四、运行日志
 
 面向“把日志直接贴给 AI 定位 Bug”设计，**极度克制**：
 
-- 路径：**exe 所在目录下的 `logs\`**；源码运行是**当前目录下的 `logs\`**；
-  文件名 `resilientdisk_YYYYmmdd_HHMMSS.log`；目录不可写或位于正在抢救的源盘上时，
-  自动回退到 `%LOCALAPPDATA%\ResilientDisk\logs`（`RESILIENTDISK_LOG_DIR` 可强制指定）。
+- 路径（V1.4.0 起）：统一数据根目录下的 `<data_root>\logs\`
+  （冻结版默认 exe 同目录；源码运行默认当前目录 CWD；`RESILIENTDISK_DATA` 可改根目录，
+  `RESILIENTDISK_LOG_DIR` 仍可只覆盖日志目录）；文件名 `resilientdisk_YYYYmmdd_HHMMSS.log`。
+  根目录可写性在 CLI 入口已提前检查（不可写退出 2 提示 `--data-dir`），**不再静默回退
+  `%LOCALAPPDATA%`**；日志目录落在源盘时本次不写日志并警告（不写源卷的防呆保留）。
 - 原则：**绝不逐行记录正常扫描**，只记录状态跃迁与关键异常。一次正常扫描通常只有
   `[INIT] [START] [SCAN] [END]` 四行。
 - 格式：每行 `[HH:MM:SS.mmm] [LEVEL] [TAG] key=value ...`（LEVEL = INFO/WARN/ERROR），
@@ -1027,11 +1117,15 @@ V1.3.4 是 V1.4.0 工程易用化重构前的 PATCH 版本，只做三件事：
 ## 五、数据与目录
 
 ```text
-%LOCALAPPDATA%\ResilientDisk\
+V1.4.0 起所有默认路径来自同一个 PathResolver，统一数据根目录 <data_root>
+（--data-dir PATH > RESILIENTDISK_DATA 环境变量 > 默认：冻结 exe 同目录 / 源码运行 CWD）：
+
+<data_root>\
   resilientdisk.db                 扫描记录、坏块/慢块、文件映射缓存、断点
   scans\<id>\plan.jsonl            扫描计划（region 列表，断点续传依赖它）
-
-<当前目录>\ResilientDisk_Reports\
+  logs\                            结构化运行日志（RESILIENTDISK_LOG_DIR 可覆盖）
+  ResilientDisk_Images\            GUI/向导/surgical 默认镜像目录
+  ResilientDisk_Reports\
   scan_<时间戳>\
     report.html                    一维 + 二维可视化
     scan-<id>-report.json          完整 JSON
@@ -1041,10 +1135,13 @@ V1.3.4 是 V1.4.0 工程易用化重构前的 PATCH 版本，只做三件事：
   check_<时间戳>\                   V1.3.0 体检（单遍只读）
     check-<id>-report.md           简化体检报告（三档结论 / Top 5 / 下一步）
     check-<id>-report.json         简化体检 JSON
-
-<exe 所在目录>\logs\               结构化运行日志（源码运行：当前目录\logs\）
-  resilientdisk_<YYYYmmdd_HHMMSS>.log
 ```
+
+兼容覆盖：`--db PATH` 只覆盖 DB（父目录仍为 data_dir / plans）；`--output-dir/--out` 只覆盖
+单次报告目录；`RESILIENTDISK_LOG_DIR` 只覆盖日志目录。只读根目录提前退出 2 并提示
+`请用 --data-dir 指定可写目录`；旧 `%LOCALAPPDATA%\ResilientDisk\resilientdisk.db` 不自动迁移/
+合并，新位置无 DB 而旧库存在时打印一次提示（`doctor` 也提示），可用 `--data-dir`/
+`RESILIENTDISK_DATA`/`--db` 显式指向旧目录。
 
 报告目录在创建扫描时写入数据库；`resume`、`report`、`visualize` 会优先复用。
 `--no-open` 可关闭 Windows 下的自动打开。
@@ -1116,7 +1213,13 @@ resilientdisk/
   presets.py       V1.3.0：5 档模式预设（CLI 与 GUI 共用唯一参数源）
   check.py         V1.3.0：体检三档阈值、简化 Markdown/JSON 报告、Top 5 受影响文件
   gui.py           V1.3.0：Tkinter GUI 向导 + 可无窗口单测的纯逻辑层（顶层不导入 tkinter）
-  cli.py           命令行 + 交互向导 + 防呆/熔断
+  paths.py         V1.4.0：PathResolver + 统一可携带数据根目录（DB/计划/报告/镜像/日志）
+  cli.py           兼容 façade：main() 入口 + 旧名字重导出 + 共享状态转发
+  cli_parser.py    V1.4.0：全部 argparse 定义（build_parser）
+  cli_dispatch.py  V1.4.0：17 个子命令显式 DISPATCH 注册表
+  cli_commands.py  V1.4.0：命令实现统一收纳（先一个文件，领域细拆留待后续）
+  cli_wizard.py    V1.4.0：原文本交互向导逻辑
+  cli_support.py   V1.4.0：共享 helper（输出/进度/防呆/reset/日志/路径）+ 可变全局状态
   synth.py         合成镜像 + 故障注入（自检/演示）
 tools/
   usb_diag.py             独立 USB 拓扑/InstanceID 诊断（只读）

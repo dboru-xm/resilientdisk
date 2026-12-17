@@ -1,8 +1,8 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.3.4**（PATCH：纯测试护栏 + 最小配置合并试点，无 CLI 行为变化；
-锁定 5 档预设 × 常见覆盖的 effective config golden 快照，为 V1.4.0 工程易用化重构建立护栏）
+当前版本：**V1.4.0**（MINOR，向后兼容：CLI 结构最小拆分 + 可携带数据根目录；
+默认数据统一落到可指定的 `<data_root>`，旧命令/参数/DB/报告兼容）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -41,6 +41,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
 - [边界与忠告](#边界与忠告)
+- [V1.4.0 变更](#v140-变更)
 - [V1.3.4 变更](#v134-变更)
 - [V1.3.3 变更](#v133-变更)
 - [V1.3.2 变更](#v132-变更)
@@ -122,7 +123,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.3.4-win64.zip`，解压到**非源盘**目录
+1. 从 Releases 下载 `resilientdisk-V1.4.0-win64.zip`，解压到**非源盘可写**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
 3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
@@ -194,7 +195,8 @@ python -m resilientdisk cluster 1 --gap 1M
    - 保守扫描：默认不勾，可选；
    - 两个抢救模式：默认勾选且**不可取消**（否则就失去抢救保留原始字节的意义）；
 4. **镜像路径输入框**：勾选后可用；默认
-   `ResilientDisk_Images/rescue_<时间戳>.img`（相对当前目录；拒绝保存到源盘）；
+   `<data_root>\ResilientDisk_Images\rescue_<时间戳>.img`（与 CLI 共用 `PathResolver`：
+   冻结版根目录 = exe 同目录，源码运行 = CWD；`RESILIENTDISK_DATA` 可覆盖；拒绝保存到源盘）；
 5. **底部按钮**：开始 / 恢复上次 / 高级参数（折叠面板）/ 退出；
    “高级参数”显示当前模式对应参数与等价 CLI 命令，完整调参仍走 CLI；
 6. 点“开始”显示简易进度窗口（运行指示，不联机更新、不常驻）；完成后**自动打开报告目录**。
@@ -466,9 +468,11 @@ python -m resilientdisk verify 2 --image D:\rescue\G.img --output D:\rescue\veri
 7. **不要格式化、不要 chkdsk /f、不要“修复”源盘。** 任何写操作都可能让剩余数据彻底不可读。
 8. **目标容量 >128 GB 时工具会红色警告**，因为全量镜像可能耗时极长且撑满目标盘；
    确实需要时加 `--allow-large`。
-9. **报告和日志不要放在源盘上**；工具会自动回退到 `%LOCALAPPDATA%\ResilientDisk`。
-10. **保留原始日志与数据库**：`logs/` + `%LOCALAPPDATA%\ResilientDisk\resilientdisk.db`
-    是复盘“为什么掉盘/为什么复位失败”的唯一依据。
+9. **数据根目录不要放在源盘上**（默认冻结版在 exe 同目录、源码运行在 CWD；请把 exe/工作目录放在
+   非源盘，或用 `--data-dir PATH` / `RESILIENTDISK_DATA` 指定）。目录不可写时工具会**退出码 2**并提示
+   `请用 --data-dir 指定可写目录`，**不会**静默回退 `%LOCALAPPDATA%`；镜像/报告写回源卷的防呆仍保留。
+10. **保留整个数据根目录**：`<data_root>/` 下的 `resilientdisk.db`、`scans/`、`ResilientDisk_Reports/`、
+    `ResilientDisk_Images/` 与 `logs/` 一起拷贝 = 完整证据（计划、报告、镜像、数据库、日志）。
 
 ---
 
@@ -500,27 +504,40 @@ python -m resilientdisk verify 2 --image D:\rescue\G.img --output D:\rescue\veri
 
 ## 输出与目录
 
+V1.4.0 起所有默认路径来自同一个 `PathResolver`，统一到可指定的数据根目录
+`<data_root>`（冻结版默认 = exe 同目录；源码运行默认 = CWD）：
+
 ```text
-%LOCALAPPDATA%\ResilientDisk\
+<data_root>\
   resilientdisk.db                 扫描记录、坏块/慢块、文件映射、断点、设备绑定
   scans\<id>\plan.jsonl            扫描计划（续传依赖）
-
-<当前目录>\ResilientDisk_Reports\scan_<时间戳>\
-  report.html                      自包含可视化（离线可开）
-  scan-<id>-report.json            完整数据
-  scan-<id>-report.md              Markdown 报告
-  scan-<id>-bad_blocks.csv         坏块逐条
-  scan-<id>-clusters.csv           坏块聚类
-  scan-<id>-files.csv              文件级影响
-
-<当前目录>\ResilientDisk_Reports\check_<时间戳>\   （V1.3.0 check 体检，默认）
-  check-<scan_id>-report.md        简化体检报告（三档结论 / Top 5 / 下一步）
-  check-<scan_id>-report.json      简化体检结构化数据
-
-<exe 所在目录>\logs\
-  resilientdisk_<YYYYmmdd_HHMMSS>.log   结构化运行日志（源码运行：当前目录\logs\）
+  ResilientDisk_Images\            GUI/向导/surgical 的默认镜像目录
+  logs\                            结构化运行日志
+  ResilientDisk_Reports\scan_<时间戳>\
+    report.html                    自包含可视化（离线可开）
+    scan-<id>-report.json          完整数据
+    scan-<id>-report.md            Markdown 报告
+    scan-<id>-bad_blocks.csv       坏块逐条
+    scan-<id>-clusters.csv         坏块聚类
+    scan-<id>-files.csv            文件级影响
+  ResilientDisk_Reports\check_<时间戳>\   （V1.3.0 check 体检，默认）
+    check-<scan_id>-report.md      简化体检报告（三档结论 / Top 5 / 下一步）
+    check-<scan_id>-report.json    简化体检结构化数据
+  logs\resilientdisk_<YYYYmmdd_HHMMSS>.log   结构化运行日志
 ```
 
+- **根目录优先级**：CLI `--data-dir PATH` > 环境变量 `RESILIENTDISK_DATA` > 默认。
+  默认：**冻结 exe** 为 `Path(sys.executable).resolve().parent`（exe 同目录）；**源码运行**为
+  当前工作目录 CWD（旧版源码运行的 DB 在 `%LOCALAPPDATA%\ResilientDisk`，报告/镜像/日志在
+  CWD，属混合布局；V1.4.0 起统一到 CWD）。
+- **兼容覆盖**：`--db PATH` 只覆盖数据库文件（其父目录沿用原语义作为 `data_dir` / `scans`
+  目录）；`--output-dir` / `--out` 只覆盖单次报告目录；`RESILIENTDISK_LOG_DIR` 只覆盖日志目录。
+- **只读/无写权限根目录**：在做任何扫描/写入前尽早检测并**退出码 2**，提示
+  `请用 --data-dir 指定可写目录`；不静默回退 `%LOCALAPPDATA%`。`--version/--help` 不写文件、
+  不要求可写目录。
+- **旧 AppData DB 不自动迁移**：旧 `%LOCALAPPDATA%\ResilientDisk\resilientdisk.db` 不会成为
+  默认，也不会被自动读取/合并；新位置无 DB 而旧库存在时会打印一次明确提示。可用
+  `--data-dir`、`RESILIENTDISK_DATA` 或 `--db` 显式指向旧目录（旧 DB schema 原样可读）。
 - 报告目录在创建扫描时写入数据库，`resume` / `report` / `visualize` 会复用，不会“续传到别处”。
 - `check` 默认输出到 `check_<时间戳>/`，可用 `--output-dir` 指定；体检报告不是完整 scan 报告。
 - `--output-dir` / `--out` 可指定目录，`--no-open` 关闭自动打开。
@@ -532,6 +549,7 @@ python -m resilientdisk verify 2 --image D:\rescue\G.img --output D:\rescue\veri
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
+| `--data-dir <PATH>` | 冻结版 exe 同目录 / 源码运行 CWD | V1.4.0 数据根目录（DB/计划/报告/镜像/日志统一其下）；优先级 `--data-dir` > `RESILIENTDISK_DATA` > 默认 |
 | `check <盘符>` | - | V1.3.0 只读体检，单遍；默认标准体检（512K/10s/1000ms） |
 | `check --quick` | 关 | 快速体检（1M/10s/500ms） |
 | `check --create-image <PATH>` / `--make-image` | 关 | 体检时同时建镜像（默认不建） |
@@ -691,6 +709,40 @@ mountvol /R
 - 4Kn 设备代码已覆盖对齐与两种几何布局，但未在真实 4Kn 硬件上实测。
 
 ---
+
+## V1.4.0 变更
+
+- **定位：MINOR，向后兼容，只做两件最小变动**：
+  1. **可携带数据根目录**（新增 `resilientdisk/paths.py` 的 `PathResolver` / 统一布局）；
+  2. **CLI 结构最小拆分**（`cli.py` 保留兼容 façade，拆出 `cli_parser.py` / `cli_dispatch.py` /
+     `cli_commands.py` / `cli_wizard.py` / `cli_support.py`；纯机械、零行为变化）。
+  **不改** `scan.py` 健康判定/逃逸/熔断/4K 状态机、`check.py` 结论口径、DB schema、报告 JSON 字段、
+  GUI 交互布局、CLI 默认配置值/校验文案。
+- **统一数据根目录 `<data_root>`**：`resilientdisk.db`、`scans/<id>/plan.jsonl`、
+  `ResilientDisk_Reports/`、`ResilientDisk_Images/`、`logs/` 均在根目录下，拷贝整个根目录 = 完整证据。
+  优先级：CLI `--data-dir PATH` > `RESILIENTDISK_DATA` 环境变量 > 默认。
+- **源码运行默认**：DB/报告/镜像/日志统一在**当前工作目录 CWD**（旧行为是 DB 在
+  `%LOCALAPPDATA%\ResilientDisk`、报告/镜像/日志在 CWD 的混合布局）。可用 `--data-dir` /
+  `RESILIENTDISK_DATA` / `--db` / `--output-dir` 覆盖；`RESILIENTDISK_LOG_DIR` 仍可只覆盖日志目录；
+  `--db` 的父目录仍作为 `data_dir` / `scans` 目录。
+- **冻结 exe 默认根目录 = exe 同目录**（`Path(sys.executable).resolve().parent`），不再依赖 CWD 或
+  `%LOCALAPPDATA%` 可写。根目录只读/无写权限时在做任何扫描/写入前**退出码 2**，提示
+  “请用 `--data-dir` 指定可写目录”，不静默回退；`--version/--help` 不写文件、不要求可写。
+- **GUI 默认路径**：GUI 不改交互布局；默认镜像 `<data_root>/ResilientDisk_Images/rescue_<时间戳>.img`
+  与默认报告目录 `<data_root>/ResilientDisk_Reports/...` 和 CLI 共用同一个 `PathResolver`
+  （冻结版 exe 同目录；源码运行 CWD；`RESILIENTDISK_DATA` 可覆盖）。保留“不把镜像/报告写回源卷”的检查。
+- **旧 `%LOCALAPPDATA%\ResilientDisk\resilientdisk.db` 不会自动迁移、不会自动成为默认、不会静默合并**；
+  需用 `--data-dir`、`RESILIENTDISK_DATA` 或 `--db` 显式指向旧目录（旧 DB schema 原样可读）。
+  默认新位置找不到 DB 而旧 AppData DB 存在时会打印一次明确提示（`doctor` 也提示）。
+- **兼容性**：旧 17 个命令、旧参数、旧 `cli.*` 名字与共享状态入口（GUI 读取 `cli._LAST_REPORT_DIR` 等）、
+  旧 DB、旧报告继续兼容；`args.func` 兼容；effective config golden
+  `tests/golden/effective_config_v134.json` **逐字段不变**（0 mismatch，文件未改写）。
+- **测试**：新增 `tests/test_v140_paths.py` 14 项 + `tests/test_v140_cli_split.py` 8 项 =
+  **22 项**；全量 **350 项通过**。V1.3.3 check 修复真机状态不变：仍**待真机复测**，本版未宣称真机通过。
+- **不包含（留待后续版本）**：YAML 配置、ModeSpec/StageSpec 流水线、GUI 目录选择器、
+  旧 AppData DB 自动迁移。
+- **发布产物**：`dist/resilientdisk-V1.4.0-win64.zip`（onedir 953 文件，`FileVersion=1.4.0.0`）；
+  冻结版冒烟 20 项通过；大小/SHA256 见 `docs/RELEASE_NOTES_V1.4.0.md` 与 `PROGRESS.md` 零补五。
 
 ## V1.3.4 变更
 
@@ -899,7 +951,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（328 项）
+# 全量测试（350 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -907,8 +959,8 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.3.4-win64.zip
-Get-FileHash dist\resilientdisk-V1.3.4-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.4.0-win64.zip
+Get-FileHash dist\resilientdisk-V1.4.0-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在

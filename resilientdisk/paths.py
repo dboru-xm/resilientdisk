@@ -29,8 +29,8 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 import datetime
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -85,16 +85,16 @@ def _probe_writable_directory(directory: Path) -> None:
         raise NotADirectoryError(str(directory))
     if not os.access(directory, os.W_OK):
         raise PermissionError(13, "Permission denied", str(directory))
-    fd, name = tempfile.mkstemp(
-        prefix=".resilientdisk_write_test_", dir=str(directory)
-    )
+    # 注意：不要在只读系统目录（如 C:\\Program Files）里用 tempfile.mkstemp——
+    # Windows 上它在受保护目录里可能长时间阻塞；直接用唯一文件名 open('xb') 可立即
+    # 得到 PermissionError。首次写入成功后立即删除。
+    probe = directory / f".resilientdisk_write_test_{os.getpid()}_{uuid.uuid4().hex}"
     try:
-        os.close(fd)
-        with open(name, "wb") as handle:
+        with open(probe, "xb") as handle:
             handle.write(b"ok")
     finally:
         try:
-            os.unlink(name)
+            probe.unlink()
         except OSError:
             pass
 

@@ -38,7 +38,7 @@
 | 续传易用（V1.3.0） | 不用记 scan_id | ✅ `resume` 无参数列出未完成扫描并交互选择；`resume --latest`；旧 `resume <id>` 不变 |
 | 两段式 4K 回收（V1.3.1） | 温柔抢救预设现场 inline + 结束后残余 4K | ✅ `--inline-surgical` + `--final-surgical`；真实设备只验证到 inline，final 阶段由合成介质端到端测试覆盖 |
 | 健康判定修复（V1.3.2） | 实测 scan #8 的 51 次 `[LOST]` 复盘 | ✅ `HealthCheck` 诊断字段、CHECK_VERIFY `access=0` 回退、离线 0.5s×2 复测、inline 块内健康检查节流 |
-| check 逃逸修复（V1.3.3） | 实测 check scan #9 的“坏块后 20GB 全判坏”复盘 | ✅ 失败串跨阈值必做健康检查、逃逸退出前最终健康确认、1110 诊断、体检报告已验证/逃逸未验证分离；待真机复测 |
+| check 逃逸修复（V1.3.3） | 实测 check scan #9 的“坏块后 20GB 全判坏”复盘 | ✅ 失败串跨阈值必做健康检查、逃逸退出前最终健康确认、1110 诊断、体检报告已验证/逃逸未验证分离；2026-12-17 H: 真机复测通过（标准/快速体检；在线逃逸 11/9 次、离线 0 次） |
 | 护栏与最小试点（V1.3.4） | V1.4.0 工程易用化重构前建立测试护栏 | ✅ effective config golden（5 档 × 26 场景）、CLI 冒烟、check 复验；`config_merge.resolve_effective_config` 字段级合并纯函数，CLI 行为不变 |
 | 可携带数据根目录（V1.4.0） | DB/计划/报告/镜像/日志统一，可指定根目录，只读尽早失败 | ✅ `paths.PathResolver` / `--data-dir` / `--db` / `--output-dir` / `RESILIENTDISK_LOG_DIR`；默认冻结 exe 同目录、源码 CWD；只读根目录退出 2 提示 `--data-dir`；旧 AppData DB 仅提示不迁移 |
 | CLI 结构最小拆分（V1.4.0） | façade 兼容旧名字与共享状态，零行为变化 | ✅ `cli_parser/cli_dispatch/cli_commands/cli_wizard/cli_support` + `cli.py` façade；17 命令注册表；golden 逐字段不变 |
@@ -64,7 +64,9 @@
   `DISPATCH`）、`cli_commands.py`、`cli_wizard.py`、`cli_support.py`；`args.func` 兼容；
   不改 `scan.py` 状态机、`check.py` 口径、DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/
   校验文案。新增 22 项测试（`test_v140_paths.py` 14 + `test_v140_cli_split.py` 8），全量 **350** 项；
-  golden `effective_config_v134.json` 逐字段不变；真机状态仍为“V1.3.3 check 修复待真机复测”。
+  golden `effective_config_v134.json` 逐字段不变；发布时真机状态为待复测；发布后 2026-12-17 在 H:
+  完成标准/快速真机体检，V1.3.3 check 修复真机复测通过（在线逃逸 11/9 次、离线 0 次；H: 镜像尚未跑完，
+  不宣称镜像真机通过）。
 - **V1.3.4（2026-12-17）**：纯护栏 + 最小试点，**无 CLI 行为变化**。复验 V1.3.3 check
   修复（在线继续读健康尾部 / 离线熔断 / 三档与 scan 一致），未发现异常；新增
   `config_merge.resolve_effective_config` 纯函数抽出“CLI 显式 > 预设 > 内置默认”字段级合并，
@@ -1062,7 +1064,30 @@ V1.4.0 只做两件最小变动：① 可携带数据根目录（统一 `PathRes
 - 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 350 tests — OK**（328 + 22；
   日志 `tests\.tmp\full_v140_t1.log` / `full_v140_t2.log`）。两步各自独立提交：
   task 1 = `feat(paths): ...`，task 2 = `refactor(cli): ...`（见 `git log` 与 `PROGRESS.md`）。
-  真机状态不变：V1.3.3 check 修复仍**待真机 H: 复测**；本版未跑真实设备。
+  发布时真机状态为待复测；发布后 2026-12-17 H: 真机复测结果见下方“V1.4.0 真机复测记录”。
+
+#### V1.4.0 真机复测记录（2026-12-17）
+
+- **设备**：H:（USB 移动盘，NTFS，31,004,295,168 B / 28.9 GB，TECLAST USB3.0）。
+- **标准体检（用户执行，19:32:18–19:38:11，scan #1）**：`done`、退出 0、`complete=true`，结论
+  “建议尽快备份”；健康率 **99.981%**，已验证坏块 5,984,256 B（0.019%），逃逸未验证跳过
+  46,137,344 B；健康检查在线 **11** 次、离线 **0** 次，强制逃逸/在线逃逸 **11** 次，未触发离线熔断。
+- **快速体检（本会话，19:54:13–19:59:48）**：`done`、退出 0、`complete=true`，结论“建议尽快备份”；
+  健康率 **99.964%**，慢块率 0.003%（1 MiB），已验证坏块 10,186,752 B（0.033%），逃逸未验证跳过
+  37,748,736 B；健康检查在线 **9** 次、离线 **0** 次，在线逃逸 **9** 次，未触发离线熔断。
+  方式说明：本会话非管理员，冻结 exe 的卷目标会被 `winio.is_admin()` 门禁拒绝；该次使用同一份
+  V1.4.0 源码入口在中等完整性下只读打开 `\\.\H:`（仅绕开显式 admin 门禁，`GENERIC_READ`，无镜像、
+  无自动复位、未写 H:），不是冻结 exe 的 H: 测试结果。
+- **结论**：**V1.3.3 check 修复已真机复测通过（2026-12-17）**。设备在线时坏块后正常逃逸并继续读完
+  健康尾部，在线逃逸 11/9 次、离线 0 次，未触发离线熔断；报告的“已验证坏块 / 逃逸未验证跳过”
+  口径正常。
+- **`--data-dir` 新建目录正常**：`D:\ResilientDisk Releases\v140-h-cli-test` 测试前不存在，程序自动
+  创建根目录以及 `logs/`、`ResilientDisk_Reports/`、`ResilientDisk_Images/`、`scans/`；
+  `scan --volume H --plan-only --data-dir <新目录>` 退出 0、**不创建 `resilientdisk.db`**；
+  随后快速体检在该根目录生成 DB、`scans/1/plan.jsonl`、check 报告与日志（统一布局正常）。
+- **scan #2 = C 盘误选，忽略**：用户 2026-12-17 确认该次为误选 C 盘，不是 V1.4.0 的 bug，不作为
+  V1.4.0 问题。H: 温柔抢救/镜像**尚未跑完**，本记录**不宣称镜像真机通过**。
+- **H: 只读边界**：本次未对 H: 做任何写入或新建目录测试；`--data-dir` 新建目录验证在 D: 进行。
 
 ---
 

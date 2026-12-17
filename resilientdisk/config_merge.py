@@ -128,9 +128,11 @@ def _resolve_scan(args) -> EffectiveConfig:
         gentle=bool(gentle),
         cooldown_s=float(cooldown_s),
         rescan_enabled=not bool(getattr(args, "no_rescan", False)),
-        rescan_step=int(parse_size(getattr(args, "rescan_step", "4K"), 4096)),
-        rescan_timeout_s=float(getattr(args, "rescan_timeout", 2.0)),
-        rescan_retries=int(getattr(args, "rescan_retries", 0)),
+        # P2：rescan_* 的 argparse 默认改为 None，以便检测"CLI 是否显式给出"；
+        # 未显式给出时这里恢复既有默认值（4096 / 2.0 / 0），默认行为逐字段不变。
+        rescan_step=int(parse_size(getattr(args, "rescan_step", None), 4096)),
+        rescan_timeout_s=_optional_float(getattr(args, "rescan_timeout", None), 2.0),
+        rescan_retries=_optional_int(getattr(args, "rescan_retries", None), 0),
         inline_surgical=bool(getattr(args, "inline_surgical", False)),
         inline_surgical_step=int(
             parse_size(getattr(args, "inline_surgical_step", "4K"), 4096)
@@ -158,6 +160,14 @@ def _resolve_scan(args) -> EffectiveConfig:
         image_path=str(raw_make_image) if raw_make_image else None,
         final_surgical=bool(getattr(args, "final_surgical", False)),
     )
+
+
+def _optional_float(value, default: float) -> float:
+    return default if value is None else float(value)
+
+
+def _optional_int(value, default: int) -> int:
+    return default if value is None else int(value)
 
 
 def _resolve_check(args) -> EffectiveConfig:

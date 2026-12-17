@@ -1,8 +1,9 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.4.1**（GUI 新增数据根目录选择/新建入口与源盘只读护栏；
-H: 全量温柔抢救镜像真机完成；CLI/扫描逻辑不变，V1.4.0 数据根目录与 CLI 结构拆分保持兼容）
+当前版本：**V1.5.0**（P2：ParameterSpec 参数目录 + 可选 JSON 配置文件 + `custom_presets`/`extends` + `--preset`；
+另含 V1.4.1 `verify 1` 补验记录；不传 `--config`/`--preset` 时行为与 V1.4.1 完全一致，
+scan/check 状态机、DB schema、报告 JSON 字段不变。V1.4.1 真机全量温柔抢救镜像完成）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -33,6 +34,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [掉盘时会发生什么](#掉盘时会发生什么)
 - [输出与目录](#输出与目录)
 - [常用参数](#常用参数)
+- [参数目录与可选 JSON 配置（V1.5.0）](#参数目录与可选-json-配置v150)
 - [4K 定点回扫（surgical，V1.1.0）](#4k-定点回扫surgicalv110)
 - [512K vs 4K：为什么大块读取会连坐误判](#512k-vs-4k为什么大块读取会连坐误判)
 - [verify 镜像完整性自检（V1.2.0）](#verify-镜像完整性自检v120)
@@ -594,6 +596,74 @@ V1.4.0 起所有默认路径来自同一个 `PathResolver`，统一到可指定�
 
 ---
 
+## 参数目录与可选 JSON 配置（V1.5.0）
+
+> 状态：自 **V1.5.0** 起包含（已打包 `dist/resilientdisk-V1.5.0-win64.zip` 并发布 tag `v1.5.0`；
+> 对应 `--version` 输出 `ResilientDisk 1.5.0`）。完整自动生成的参数目录见
+> [`docs/PARAMETERS.md`](docs/PARAMETERS.md)（由 `resilientdisk/parameters.py` 的 `render_markdown()` 生成，
+> 测试校验文档与目录一致）。
+
+- **默认零变化**：不加 `--config` 时不读取任何配置文件（不读 CWD、不读环境变量）；`scan`/`check`
+  的默认值、校验文案、effective config、报告字段、DB schema、`scan.py`/`check.py` 状态机全部不变；
+  golden `tests/golden/effective_config_v134.json` 逐字段不变、文件未改。`resume` 不读配置，沿用 DB 中保存的 config。
+- **显式启用**：只在 `scan` / `check` 子命令上新增 `--config PATH`（JSON，`schema_version: 1`）与
+  `--preset KEY`；其他命令不识别这两个参数（argparse 退出 2）。非法配置在任何目录/DB/日志写入前
+  **退出 2**并报字段路径（如 `options.timeout_s: ...`、`custom_presets.my.extends: ...`）。
+- **可外置白名单（首批仅 8 个数值参数）**：`block_size`、`timeout_s`、`slow_ms`、`cooldown_s`、
+  `retries`、`rescan_step`、`rescan_timeout_s`、`rescan_retries`（键名是 ScanConfig 规范名；容量类可写
+  JSON 整数或 `"256K"`）。`options` / `overrides` / `custom_presets[*].options` 任何位置都只能写这 8 个。
+- **安全护栏仅 CLI**：有实际 CLI 参数的 `lost_after`、`escape_*`、`probe_*`、`forced_escape_step`、inline/final
+  surgical 保护参数、`reset_fail_limit`、`manual_wait`、`auto_reset*`、`mountvol_*`、`allow_large`、
+  `overwrite_image` 等写进配置一律退出 2，提示**“请改用 CLI 显式参数”**并附对应 CLI 参数；
+  `checkpoint_s`、`health_min_interval_s` 逐个核对 argparse 后确认**没有任何 CLI 参数**，归为硬编码不变量，
+  写进配置退出 2 并提示**“该参数为硬编码不变量，不可配置”**；布尔外置/反向开关（如 `--open`）本轮未做。
+- **优先级**：**CLI 显式 > 配置 `options`（全局） > 配置 `overrides[选中预设]` > 选中预设 > 内置默认**。
+  CLI 显式 0（如 `--retries 0`/`--cooldown 0`）也算显式，不会被配置覆盖。
+- **预设权威**：`presets.py` 的 5 档官方预设仍是唯一权威，官方定义不在配置里写第二份。`--preset KEY`
+  对官方预设等价于把 `ModePreset.to_cli_args()`（不含镜像路径）放在用户参数之前；`--preset` CLI 优先于配置
+  `preset`。抢救预设（`gentle-rescue`/`very-slow-rescue`）仍需显式 `--make-image PATH`（`final-surgical`
+  无镜像时按既有规则退出 2）；`check` 用 `--create-image/--make-image PATH`。
+- **自定义预设**：`custom_presets.<key>` 必填 `command: "scan" | "check"`，可选 `extends`（官方预设或另一
+  自定义预设，须同命令且不能循环）、`label`、`options`（仍只能是那 8 个白名单参数）；不得冒用官方 5 档名。
+  省略 `extends` 时 `check` 以标准体检为基线、`scan` 以普通 scan 内置默认（非抢救）为基线。
+- **JSON 校验**：`schema_version` 必须为整数 `1`；任意层级重复 key 拒绝（`object_pairs_hook`）；未知字段/参数、
+  类型/范围、命令兼容（如 `options.rescan_step` 用于 `check`、`rescan_*` 写进 check 预设的 `overrides`）
+  都按字段路径报错。相对路径本轮不涉及（无路径参数）；不引 YAML/TOML/PyYAML。
+
+```json
+{
+  "schema_version": 1,
+  "preset": "gentle-rescue",
+  "options": { "cooldown_s": 2.0 },
+  "overrides": { "gentle-rescue": { "timeout_s": 4.0 } },
+  "custom_presets": {
+    "my-slow-scan": {
+      "label": "我的慢速扫描",
+      "command": "scan",
+      "extends": "gentle-rescue",
+      "options": { "block_size": "256K", "retries": 1 }
+    }
+  }
+}
+```
+
+```powershell
+# 默认不加载任何配置；显式 --config 才读（相对路径按当前工作目录解析）
+python -m resilientdisk scan --volume E: --make-image D:\rescue\E.img `
+  --config D:\resilientdisk.json --preset my-slow-scan
+
+# check：配置 preset/daily（extends quick-check）或 CLI --preset 覆盖
+python -m resilientdisk check E: --config D:\resilientdisk.json --preset quick-check
+```
+
+> `overrides[选中预设]` 的"选中"来源：CLI `--preset` > 配置 `preset` > 传统开关推断
+> （`check --quick` → quick-check，否则 standard-check；`scan --conservative` → conservative-scan）。
+> 传统 `scan --gentle --inline-surgical --final-surgical --make-image` 组合**不**视为选中命名预设；
+> 要使用 `overrides["gentle-rescue"]` 请加 `--preset gentle-rescue`（或在配置里写 `preset`）。
+> 完整分类/范围/风险级别/文档见 [`docs/PARAMETERS.md`](docs/PARAMETERS.md)。
+
+---
+
 ## 报告怎么看
 
 - **体检报告（`check-*.md/.json`）**：只关注四项——健康率/慢块率/坏块率、三档结论
@@ -716,6 +786,39 @@ mountvol /R
 
 ---
 
+## V1.5.0 变更
+
+- **定位：MINOR，向后兼容**——P2：`ParameterSpec` 参数目录 + 可选 JSON 配置文件（默认不加载）+ `custom_presets`/`extends`
+  + `--preset KEY`。不改 `scan.py`/`check.py` 状态机、DB schema、报告 JSON 字段、GUI、resume、`presets.py`；
+  golden `tests/golden/effective_config_v134.json` 逐字段不变、文件未改。
+- **参数目录（`resilientdisk/parameters.py`）**：48 项 `ParameterSpec`（33 个 ScanConfig 字段 + final_surgical 三参数 +
+  非 ScanConfig CLI 护栏/调优项），`exposure = config（8 项数值白名单）/ cli-only（仅 CLI）/ fixed（硬编码不变量）`；
+  CLI flags 与 argparse 对齐由测试守卫；`docs/PARAMETERS.md` 自动生成（白名单、完整目录、护栏 CLI 可用性核对表、JSON 示例）。
+- **可外置白名单仅 8 个**：`block_size`、`timeout_s`、`slow_ms`、`cooldown_s`、`retries`、`rescan_step`、
+  `rescan_timeout_s`、`rescan_retries`；配置任何位置写入其他参数都退出 2 并报字段路径。有 CLI 参数的护栏提示
+  “请改用 CLI 显式参数”；`health_min_interval_s`、`checkpoint_s` 无 CLI 参数归硬编码不变量，提示
+  “该参数为硬编码不变量，不可配置”。
+- **JSON 配置（`config_schema.py` + `cli_config.py`）**：`--config PATH` 仅显式传入才读取（不读 CWD/环境变量），
+  只对 scan/check 生效；`schema_version=1`；任意层级重复 key、未知字段/参数、类型/范围、命令兼容、
+  custom 冒用官方名、extends 引用/命令/循环均按字段路径退出 2（早于 data-dir/DB/日志创建）。
+  `custom_presets.<key>` 必填 `command: scan|check`，可选 `extends`/`label`/`options`，不得冒用官方 5 档名。
+- **优先级**：CLI 显式（含显式 0） > 配置 `options` > 配置 `overrides[选中预设]` > 选中预设 > 内置默认。
+  CLI `--preset KEY` 优先于配置 `preset`（例如配置 `preset: quick-check` + CLI `--preset gentle-rescue` →
+  最终生效 gentle-rescue）；官方 `--preset` 等价于把 `ModePreset.to_cli_args()` 的选项放在用户参数之前，
+  抢救预设仍需要显式 `--make-image PATH`。
+- **测试**：新增 `tests/test_v15_p2_parameters.py` 8 项、`tests/test_v15_p2_config.py` 28 项、
+  `tests/test_v150_config_golden.py` 27 项 + `tests/golden/effective_config_v150.json`（16 个有效 effective config +
+  11 个非法配置场景，逐字段冻结）；全量 **Ran 423 tests — OK**；冻结版冒烟 38 项全部 PASS。
+- **构建产物**：`dist/resilientdisk-V1.5.0-win64.zip`，12,063,535 B，954 条目（953 文件 + 1 目录），
+  SHA-256 `1E2944A088284189ECEC6EA0BE0410CF7AB3691324E93E63DBC84DECB4886CF8`；exe SHA-256
+  `DE11885EEA62113B39765032DDC91DD16F4362A04D6E7E923EFAA4A41A2EB718`，`FileVersion=1.5.0.0`。
+  详见 `docs/RELEASE_NOTES_V1.5.0.md` 与 `PROGRESS.md` 零补八。
+- **V1.4.1 补验（包含在本版发布说明）**：V1.4.1 发布后已用其发布 exe 对 28G 镜像执行 `verify 1` 通过——
+  SHA-256 `dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`、元数据 3/3、找回 4K 样本 32/32
+  （全零 0），`verify_json` 已回填；v1.4.1 tag 未重打（仍 `811eddd`）。
+
+---
+
 ## V1.4.1 变更
 
 - **定位：GUI 最小改动**：只新增「数据根目录」选择/新建入口及源盘只读护栏；
@@ -732,7 +835,10 @@ mountvol /R
   `status=done`、耗时 427.19 s、写入镜像 **31,004,295,168 B**（= 28.9 GB）、inline 4K 找回 **6,295,552 B**、
   final 4K 找回 **356,352 B**、最终已验证坏块 **1,474,560 B**、零慢块、深度找回合计 **6,651,904 B**；
   期间 1 次掉盘（`health_offline=1`），自动软复位失败熔断 1 次后人工拔插，20:28:49 从断点恢复并完成扫描与 final 4K。
-  `verify` 未执行，因此不宣称镜像完整性校验通过。详见 `docs/RELEASE_NOTES_V1.4.1.md` 与 `PROGRESS.md` 零补六。
+  发布时未执行 `verify`；**发布后 2026-12-17 22:31 已用 V1.4.1 发布 exe 对 28G 镜像补验 `verify 1` 并通过**
+  （SHA-256 `dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`、元数据 3/3、找回 4K 样本
+  32/32、全零 0，`verify_json` 已回填；只读镜像文件，不打开物理设备）。详见 `docs/RELEASE_NOTES_V1.4.1.md`
+  补验附注与 `PROGRESS.md` 零补七。
 - **测试与产物**：新增 `tests/test_v141_gui_data_dir.py` **10 项**，全量 **360 项通过**；golden 未改；
   `dist/resilientdisk-V1.4.1-win64.zip`（12,031,701 B，SHA256
   `7524B2757B84B1EA230E17BFE9370A4C173FE0801428D1B81F8EC3AA8E1AEAC8`），冻结版冒烟 21 项通过。

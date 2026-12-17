@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
 > 更新时间：2026-12-17
-> 版本：**V1.4.1**（2026-12-17 发布）
+> 版本：**V1.5.0**（2026-12-17 发布；上一个发布版本 V1.4.1，tag 未动）
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -36,6 +36,17 @@
 > 开始/恢复上次均传 `--data-dir`；CLI 对 `scan/check/bind` 增加源盘数据目录护栏（位于源盘时在任何
 > 写入前退出 2）；新增 10 项测试，全量 **360 项通过**；**H: 全量温柔抢救镜像真机完成**（见零补六节；
 > `verify` 未执行，不宣称镜像完整性校验通过）。
+> **发布后补验（2026-12-17 22:31）**：用 V1.4.1 发布 exe 对 `28G` 镜像执行 `verify 1` **通过**——退出 0，
+> SHA-256 `dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`，元数据 3/3，
+> 找回 4K 样本 32/32（全零 0），`scans.verify_json` 已回填（4807 字符，`ok=true`），新增
+> `scan-1-verify.json/.md`（详见零补七节）。此前的"未执行 verify"是发布时状态。
+> **V1.5.0（2026-12-17 发布）**：P2 = **ParameterSpec 参数目录（48 项，8 个可外置数值参数）+ 可选 JSON 配置文件**
+> （`schema_version=1`、仅显式 `--config`、`options`/`overrides`/`custom_presets`/`extends`、`--preset KEY`、
+> 任意层级重复 key/白名单/类型/范围/命令兼容校验，非法退出 2 报字段路径）。新增
+> `tests/golden/effective_config_v150.json`（27 场景 = 16 有效 effective config + 11 非法配置）；全量 **423 项通过**
+> （360 + 36 + 27）；冻结版冒烟 **38 项全部 PASS**；不改 `scan.py`/`check.py` 逻辑、DB schema、报告 JSON 字段、GUI、
+> resume 路径、`presets.py`；golden v134 逐字段不变、文件未改；已构建 `dist\resilientdisk-V1.5.0-win64.zip`、
+> commit + annotated tag `v1.5.0` + push Gitee master/tag（详见零补八节）。
 > 发布标签流程见 `docs/RELEASE_WORKFLOW.md`；旧 tag 不改写。
 
 ## 一、状态总览
@@ -80,10 +91,232 @@
 | **V1.4.0**：CLI 结构最小拆分（parser/dispatch/commands/wizard/support + façade 共享状态） | ✅ 完成（task 2 独立提交） |
 | **V1.4.0 真机复测**：H: 标准/快速体检完成，V1.3.3 check 修复真机复测通过；`--data-dir` 新建目录正常 | ✅ 完成（2026-12-17；镜像未跑完） |
 | **V1.4.1**：GUI 数据根目录选择/新建 + CLI 源盘护栏 + H: 全量温柔抢救镜像真机完成 | ✅ 完成（已发布 `v1.4.1`） |
-| 自动化测试 | ✅ **360 项通过**（350 + V1.4.1 新增 10） |
-| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4`、`v1.4.0`、`v1.4.1` 按 `docs/RELEASE_WORKFLOW.md` 推送（见零补六节） |
-| Gitee Release 附件 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
+| 自动化测试（V1.4.1 发布基线） | ✅ **360 项通过**（350 + V1.4.1 新增 10） |
+| **V1.4.1 verify 1 补验**：28G 镜像 SHA-256/元数据/找回 4K 抽检通过，`verify_json` 回填 | ✅ 完成（2026-12-17 22:31，只读镜像） |
+| **P2 实现（进入 V1.5.0）**：ParameterSpec 参数目录 + 可选 JSON 配置 + custom_presets/extends + `--preset` | ✅ 完成（已包含于 `v1.5.0`） |
+| P2 阶段自动化测试 | ✅ **396 项通过**（360 + P2 新增 36；golden v134 未改） |
+| **V1.5.0 配置合并 golden**：`effective_config_v150.json` 27 场景（16 有效 + 11 非法） | ✅ 完成（一场景一条 unittest → 新增 27 项） |
+| **V1.5.0 自动化测试 / 冻结版冒烟** | ✅ **423 项通过**（396 + 27；`full_v150_first.log`）/ **38 项 PASS**（`frozen_v150_smoke.log`） |
+| **V1.5.0 构建发布**：版本 1.5.0、build_exe、zip、commit、annotated tag `v1.5.0`、push master/tag | ✅ 完成（旧 `v1.4.0`/`v1.4.1` tag 未动；见零补八节） |
+| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4`、`v1.4.0`、`v1.4.1`、`v1.5.0` 已按 `docs/RELEASE_WORKFLOW.md` 推送（零补八节） |
+| Gitee Release 附件 / GitHub Release（V1.5.0） | ⏳ 待用户执行（命令与脚本见零补八节 / `docs/RELEASE_NOTES_V1.5.0.md`） |
 | SignPath OSS 签名 | ⏳ 审核中 |
+
+## 零补八、V1.5.0 发布：P2 ParameterSpec + 可选 JSON 配置 + 配置合并 golden（2026-12-17）
+
+### 1. 发布前 4 项用户要求
+
+1. **V1.4.1 RELEASE_NOTES 与 tag 关系**：`v1.4.1` tag 未重打、未移动（仍 `811eddd`；tag 对象仍
+   `36ac6d96b52422da2eab5fc99011dfb0e9de3fe8`）。V1.5.0 的 `docs/RELEASE_NOTES_V1.5.0.md` 新增
+   **「V1.4.1 补验」**一节：`verify 1` 通过、SHA-256
+   `dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`、元数据 3/3、找回 4K 样本 32/32
+   （全零 0），以及回填/报告/日志位置。`docs/RELEASE_NOTES_V1.4.1.md` 在 master 上保留为存档，不再改动/不加说明。
+2. **HANDOFF 护栏清单逐个核对（只修文档+提示文案，不改分类逻辑）**：
+   - 有真实 CLI 参数 → `cli-only`：配置出现退出 2，提示 **“请改用 CLI 显式参数”** 并附实际 CLI 参数。
+     已逐个核对 `lost_after`（`--lost-after`）、`reset_fail_limit`（`--reset-fail-limit`）、
+     `manual_wait`（`--manual-wait`）、`escape_after`/`escape_step`/`escape_max_step`
+     （`--escape-after`/`--escape-step`/`--escape-max-step`）、`forced_escape_step`（`--forced-escape-step`）、
+     `probe_size`（`--probe-size`）、`probe_timeout_s`（`--probe-timeout`）、`inline_surgical`（`--inline-surgical`）、
+     `inline_surgical_step`/`max_bytes`/`escape_after`/`fail_stop`/`pause_every`/`pause_seconds`
+     （各自 `--inline-surgical-*`）、`final_surgical`/`final_surgical_pause_every`/`final_surgical_pause_seconds`
+     （`--final-surgical*`）、`allow_large`（`--allow-large`）、`overwrite_image`（`--overwrite-image`）、
+     `auto_reset`（`--auto-reset`/`--no-auto-reset`）、`reset_wait`（`--reset-wait`）、
+     `auto_reset_attempts`（`--auto-reset-attempts`）、`mountvol_reset`/`mountvol_scrub`
+     （`--mountvol-reset`/`--mountvol-scrub`）等。
+   - **无任何 CLI 参数 → `fixed`（硬编码不变量）**：`health_min_interval_s`（ScanConfig 内部固定 5.0）、
+     `checkpoint_s`（内部固定 1.0）；argparse 无对应选项也无对应 dest。配置出现退出 2，提示
+     **“该参数为硬编码不变量，不可配置”**。
+   - `resilientdisk/config_schema.py` 两处**提示文案**更新为上述措辞（分类逻辑本就正确，未改判定逻辑）；
+     `resilientdisk/parameters.render_markdown()` 新增“护栏参数 CLI 可用性核对”逐项表并重新生成
+     `docs/PARAMETERS.md`；`docs/HANDOFF_NEXT_SESSION.md` 增补逐项核对表；`README.md` 同步措辞；
+     `tests/test_v15_p2_parameters.py::test_cli_parser_flags_and_dests_match_catalog` 增补断言 fixed 参数在
+     scan/check argparse 中无选项/dest，cli-only 的每个 flag 真实存在且 dest 一致；
+     `tests/test_v15_p2_config.py` 断言两类错误分别包含新措辞。
+3. **新增 `tests/golden/effective_config_v150.json`**（schema `resilientdisk.effective_config.v150`，
+   `tool_version=1.5.0`，**27 场景 = 16 有效 + 11 非法**，36,717 B，SHA-256
+   `6C084E58A4368DEB0ABB9A1C5C5A9439DD2B2F9D142EF36D4506BC4ADC5E58BA`）+
+   `tests/test_v150_config_golden.py`（一场景一条独立 unittest，共 **27 条**）：
+   - 有效场景冻结 `resolve_effective_config(prepared).to_dict()` 的 command + flags + 33 个 ScanConfig 字段，
+     以及 `_selected_preset`。覆盖：`--config` + 官方 5 档各一个（含 options/overrides）；
+     `--config` + `custom_presets` + `extends`（check extends quick-check、scan extends conservative-scan、
+     custom 链 child→parent→gentle-rescue、无 extends 基线）；`--config` + CLI 显式覆盖（`--block-size`、
+     `--timeout`、`--retries 0` 显式 0、`--make-image`、`--make-image ... --no-image`）；
+     `--config` + `--preset`（CLI 覆盖 config preset，含跨命令与同命令两个场景）。
+   - 非法场景冻结 CLI 退出码 2、`ConfigError.path`、完整 `message`，断言 CLI stderr 含路径/文案且未创建
+     data-dir。覆盖：重复 key（`options.timeout_s`）、未知顶层字段（`outpt`）、未知参数（`options.blok_size`）、
+     类型错误（`slow_ms:"fast"`）、范围错误（`block_size:"128M"`）、custom 冒用官方名
+     （`custom_presets.gentle-rescue`）、extends 循环（`custom_presets.b.extends`，`a -> b -> a`）、
+     `cli-only` 护栏（`lost_after` → “请改用 CLI 显式参数”）、`fixed` 不变量
+     （`health_min_interval_s`/`checkpoint_s` → “该参数为硬编码不变量，不可配置”）、命令不兼容
+     （`options.rescan_step` on check）。
+   - 后续版本配置层改动必须逐字段一致；golden 重写命令写在测试 docstring（仅在确认有意行为变更后使用）。
+4. **`--preset` 优先级确认**：golden 场景 `cli_preset_overrides_config_preset_quick_to_gentle` 的配置为
+   `"preset": "quick-check"`（带 `overrides.quick-check.slow_ms=111`），argv 为
+   `scan --volume E: --make-image rescue.img --config <cfg> --preset gentle-rescue`。冻结结果
+   `selected_preset=gentle-rescue`，effective 为 gentle-rescue 基线（block 524288 / timeout 3.0 / slow 1500 /
+   cooldown 1.5 / retries 0 / gentle True / inline True / final True / escape_max_step 4MiB / image rescue.img），
+   quick-check 的 override 未生效。同命令场景 `cli_preset_overrides_config_preset_same_command`
+   （config `conservative-scan` + CLI `--preset very-slow-rescue`）同样确认。冻结版冒烟亦在真实 exe 上验证
+   `status=done` 且 DB `config_json` 为 gentle-rescue 值（block 512K/timeout 3.0/slow 1500/cooldown 1.5/retries 0）。
+
+### 2. 版本 1.5.0 与测试
+
+- 升版本：`resilientdisk/__init__.py` `1.5.0`、`pyproject.toml` `1.5.0`、`version_info.txt`
+  `filevers/prodvers=(1,5,0,0)`、`FileVersion/ProductVersion='1.5.0.0'`；同步版本断言
+  `tests/test_v110_features.py`、`tests/test_v134_cli_smoke.py`、`tests/test_v15_p2_config.py`。
+- 全量测试：`python -m unittest discover -s tests -t tests -v` → **Ran 423 tests — OK**（59.444 s；
+  `tests\.tmp\full_v150_first.log`；360 baseline + 36 P2 + 27 golden scenarios）。其余日志：
+  `full_p2_first.log`（396）、`p2_after_guard_words.log`（36）、`v150_golden_first.log`（27）。
+- golden: v134 未改（SHA-256 `FFB1A93D…41EFE6`）；新 v150 27 场景；`docs/PARAMETERS.md` 与 `render_markdown()` 一致。
+
+### 3. 构建、冻结版冒烟、发布包
+
+- `cmd /c "build_exe.bat --skip-smoke"` 退出 0（日志 `tests\.tmp\build_v150.log`）；exe
+  `dist\resilientdisk\resilientdisk.exe --version` → `ResilientDisk 1.5.0`；PE FileVersion/ProductVersion `1.5.0.0`。
+- 构建产物：
+  | 项目 | 结果 |
+  |---|---|
+  | exe | `dist\resilientdisk\resilientdisk.exe`，**2,383,866 字节** |
+  | exe SHA256 | `DE11885EEA62113B39765032DDC91DD16F4362A04D6E7E923EFAA4A41A2EB718` |
+  | onedir | `dist\resilientdisk\`，**27,904,144 字节**，**953 个文件** |
+  | 发布包 | `dist\resilientdisk-V1.5.0-win64.zip`，**12,063,535 字节**，**954 条目 = 953 文件 + 1 目录** |
+  | 发布包 SHA256 | `1E2944A088284189ECEC6EA0BE0410CF7AB3691324E93E63DBC84DECB4886CF8` |
+- zip 解包验证：Expand-Archive 展开 953 文件 / 27,904,144 字节；zip 内 exe SHA256 与构建 exe 一致；
+  `--version` → `ResilientDisk 1.5.0`；`README.md`/`fix_drive_letter.bat`/`LICENSE` 存在；`zipfile.testzip()` 无坏条目。
+- 冻结版冒烟 `tests\.tmp\frozen_smoke_v150.py` → **38 项全部 PASS**（`tests\.tmp\frozen_v150_smoke.log`）：
+  V1.4.1 回归（version/help/只读根目录/plan-only 不建 DB/默认根 check 端到端报告 `tool.version=1.5.0`/
+  scan --make-image 写镜像/只读根退出 2/源盘护栏退出 2）+ P2（help 列 `--config/--preset`；CWD 无效配置不自动加载；
+  `--config` check 合并 options/overrides 且 CLI `--slow-ms 999` 胜出；非法 `cli-only`/`fixed`/重复 key 的退出码+
+  字段路径+新文案且不建 data-dir；custom extends gentle-rescue scan 端到端 `status=done` + 镜像写入 + 继承值；
+  config `preset=quick-check` + CLI `--preset gentle-rescue` 实际生效 gentle-rescue；`devices --config` 退出 2；
+  无配置 `check --preset quick-check` 生效）。
+- 旧发布包存档 `D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64.zip` 未动（SHA-256
+  `7524B2757B84B1EA230E17BFE9370A4C173FE0801428D1B81F8EC3AA8E1AEAC8`）；旧 `dist\resilientdisk-V1.4.1-win64.zip`
+  被 build_exe 清理，由发布目录存档保留。
+
+### 4. 提交、tag 与推送（旧 tag 核对）
+
+- 发布提交：`release: V1.5.0 - ParameterSpec catalog, optional JSON config, --preset, V1.5.0 golden`（见 `git log -1`）；
+  annotated tag `v1.5.0`（`git tag -a v1.5.0 -m "ResilientDisk 1.5.0"`）；推送 `origin master` +
+  `origin refs/tags/v1.5.0` 到 Gitee `git@gitee.com:dboru/resilientdisk.git`。
+- 旧 tag 推送前后核对：`v1.4.0` tag 对象 `a4aa73a83e181d78b857da8ceb7e04c3d1dd8318` → commit
+  `bd513c1a85bc4376a83ab145631299ee14be749c`；`v1.4.1` tag 对象
+  `36ac6d96b52422da2eab5fc99011dfb0e9de3fe8` → commit `811eddd64f72ba485aa0e7a93b7adf6f16232456`；均未动。
+- Gitee Release 附件由用户在网页上传/确认（`dist\resilientdisk-V1.5.0-win64.zip`，SHA-256 见上）；
+  GitHub Release 命令见 `docs\RELEASE_NOTES_V1.5.0.md`（`tools\create_github_release.py --repo <owner>/resilientdisk --tag v1.5.0 ...`）。
+- 文档：新增 `docs/RELEASE_NOTES_V1.5.0.md`；更新 `README.md`（V1.5.0 章节、P2 去“未发布”、措辞）、
+  `AGENTS.md`、`docs/DEVLOG.md` 3.23、`docs/HANDOFF_NEXT_SESSION.md`、`docs/RELEASE_WORKFLOW.md` 历史表、
+  `docs/PARAMETERS.md`（重新生成）、`docs/RELEASE_NOTES_V1.4.1.md` 不再改动（保留 master 存档）。
+
+---
+
+## 零补七、V1.4.1 `verify 1` 补验 + P2 实现：ParameterSpec 参数目录 + 可选 JSON 配置（2026-12-17，随后作为 V1.5.0 发布）
+
+### 1. `verify 1` 补验（不改代码/发布包/tag；只写 28G 测试数据根）
+
+- 命令：用 V1.4.1 发布 exe 执行 `resilientdisk.exe verify 1 --data-dir "D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64\28G"`。
+- 结果：**退出 0、结论 ✅ 通过**；镜像 `28G\ResilientDisk_Images\rescue_20261217_202058.img`，
+  大小 31,004,295,168 B（`size_matches=true`，`expected_bytes=31004295168`）。
+  - SHA-256：`dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`
+  - 汇总 `summary`：`ok=true`、`metadata_samples=3 / metadata_ok=3 / metadata_failed=0`、
+    `recovered_intervals=20 / recovered_samples=32 / recovered_ok=32 / recovered_zero=0 / recovered_failed=0`；
+    `warnings=[]`。元数据样本：BPB（偏移 0）、$MFT（3,221,225,472）、$MFTMirr（8,192）全部通过；
+    找回 4K 样本 32/32 通过且非全零。
+- 回填：`28G\resilientdisk.db` 的 `scans.verify_json`（scan #1，4807 字符，`tool.version=1.4.1`，
+  `generated_at=2026-12-17T22:31:32+08:00`，`ok=true`）；报告目录
+  `28G\ResilientDisk_Reports\scan_20261217_202139\` 新增 `scan-1-verify.json`（7,994 B）与
+  `scan-1-verify.md`（2,949 B）；日志 `28G\logs\resilientdisk_20261217_223100.log`（665 B）。
+- 边界：`verify` 只读镜像文件，不打开物理设备；仅向 28G 测试数据根写入 verify 结果；未动旧 V1.3.2 证据目录、
+  未动 H:、未改发布 zip/exe。抽检通过不等同于逐字节证明全部数据正确。
+
+### 2. P2 用户确认的设计（2026-12-17）
+
+| 问题 | 用户选择 |
+|---|---|
+| 配置文件格式 | **JSON**（标准库零依赖；`object_pairs_hook` 拒绝重复 key；不引 TOML/YAML/PyYAML） |
+| 首批可外置白名单 | **最小数值白名单**：`block_size` / `timeout_s` / `slow_ms` / `cooldown_s` / `retries` / `rescan_step` / `rescan_timeout_s` / `rescan_retries` |
+| custom_presets / extends / `--preset KEY` | **两者都做**（custom 必填 `command: scan|check`、可选 `extends`、不得冒用官方名；CLI `--preset` > 配置 preset） |
+| 布尔参数外置/反向开关 | **本轮不做**（不新增 `--open` 等；配置不含布尔与路径参数） |
+| 可选 verify | **先跑 verify 1，允许写 28G 测试数据根**（已完成，见上） |
+
+### 3. P2 代码改动（`scan.py`/`check.py`/DB schema/报告字段/GUI 未改；golden 未改）
+
+- **新增 `resilientdisk/parameters.py`：ParameterSpec 参数目录（单一来源）**
+  - `ParameterSpec`：`name`/`type`(int,float,size,bool)/`default`/范围边界（`min_value`,`max_value`,
+    `min_inclusive`,`max_inclusive` → 派生 `range` 文本）/`commands`（可指定的命令集合）/`cli_flags`/
+    `cli_dest`/`exposure`(config|cli-only|fixed)/`risk_level`(low|medium|high|invariant)/`description`；
+    属性 `externalizable = exposure=="config"`。
+  - `PARAMETERS` **48 项** = 全部 33 个 `ScanConfig` 字段 + final_surgical 三参数 + 非 ScanConfig 的
+    CLI 安全护栏（max_files/allow_large/overwrite_image/no_fs/no_open/auto_reset/reset_wait/
+    auto_reset_attempts/reset_fail_limit/mountvol_reset/mountvol_scrub/manual_wait）。
+  - 三级分类：`config` 仅 8 个白名单数值（risk=low）；`cli-only` 为安全护栏/仅 CLI 项（risk=medium/high；
+    含 `lost_after`、`escape_*`、`probe_*`、`forced_escape_step`、inline/final surgical 保护参数、
+    `reset_fail_limit`、`manual_wait`、`auto_reset*`、`mountvol_*`、`allow_large`、`overwrite_image` 等）；
+    `fixed` 为硬编码不变量。**核对现有参数后发现**交接文档列为护栏的 `health_min_interval_s` 实际没有
+    CLI 参数（`checkpoint_s` 同样），因此按事实归为 `fixed`（配置出现仍退出 2，但不误导"用 CLI"）。
+  - `normalize_config_value`：按目录做类型/范围规范化（size 接受 JSON 整数或 `"256K"` 等字符串；拒绝 bool
+    冒充整数、NaN/Infinity、越界）；`render_markdown()` 生成 `docs/PARAMETERS.md`。
+- **新增 `resilientdisk/config_schema.py`（纯标准库，不导入 CLI/GUI）**
+  - 顶层只允许 `schema_version`(必填整数 1)、`preset`、`options`、`overrides`、`custom_presets`。
+  - `load_config(path) -> LoadedConfig`：UTF-8（BOM 可）；`object_pairs_hook` 检测任意层级重复 key；
+    拒绝 NaN/Infinity；未知字段/未知参数/非白名单参数（区分"仅 CLI（附 CLI 参数）"与"硬编码不变量"）；
+    类型/范围；`custom_presets.<key>`（key 1~48 字符 `[A-Za-z0-9][A-Za-z0-9_-]*`、不得冒用官方 5 档名、
+    `command` 必填、`label` 非空、`extends` 存在/同命令/非自指/无循环）；`overrides.<preset>` 按其 command
+    校验参数适用性；`preset` 引用必须存在。所有错误为 `ConfigError(path, message, source)`。
+  - `preset_option_tokens(loaded, key, command)`：官方预设直接把 `ModePreset.to_cli_args(target,
+    image_path=None)` 去掉命令/目标前缀作为选项 token（不复制官方定义）；custom 递归展开 extends 链并追加
+    自身 options 对应 CLI token。
+  - `merged_config_values(loaded, preset_key, command)`：`overrides[preset_key]` 在下、`options` 在上；
+    同时校验所选层参数是否适用于当前命令（例：`options.rescan_step` 用于 check → 字段路径
+    `options.rescan_step`，退出 2）。
+- **新增 `resilientdisk/cli_config.py`（CLI 配置接入层）**
+  - `prepare_args(parser, argv, args, command)`：仅 `--config` 显式给出才 load；`selected = args.preset or
+    loaded.preset`；有 selected 时在原始 argv 的子命令 token 之后插入预设 token 并重解析（保留命令前
+    `--data-dir/--db`；用户后续 CLI 参数因此覆盖预设）；用**原始解析结果**的非 None 哨兵判断哪些 8 个
+    白名单字段是 CLI 显式；配置层只写回未被 CLI 显式覆盖的字段（`timeout_s→timeout`、`cooldown_s→cooldown`、
+    `rescan_timeout_s→rescan_timeout` 等 argparse dest）。显式 0 值（`--retries 0`/`--cooldown 0`）不被覆盖。
+  - 优先级：**CLI 显式 > 配置 options > 配置 overrides[选中预设] > 选中预设 > 内置默认**。
+  - `overrides[选中预设]` 的选中来源：CLI `--preset` > 配置 `preset` > 传统开关推断（check：`--quick` →
+    quick-check 否则 standard-check；scan：`--conservative` → conservative-scan，否则 None）。
+    传统 `scan --gentle --inline-surgical --final-surgical --make-image` 组合不视为选中命名预设
+    （要 `overrides.gentle-rescue` 请用 `--preset gentle-rescue` 或配置 `preset`）。
+  - 无 `extends` 的 custom 预设基线：check = 标准体检；scan = 普通 scan 内置默认（非抢救）。
+- **最小改动**
+  - `cli_parser.py`：scan/check 新增 `--config PATH`、`--preset KEY`（其他子命令不识别，argparse 退出 2）；
+    scan 的 `--rescan-step/--rescan-timeout/--rescan-retries` 默认从 `"4K"/2.0/0` 改为 `None` 哨兵。
+  - `config_merge.py`：`_resolve_scan` 在 rescan 哨兵为 None 时恢复 4096/2.0/0（默认 effective 逐字段不变）。
+  - `cli.py main()`：源盘护栏之后、`paths.ensure_writable()` **之前**（仅 scan/check）调用
+    `cli_config.prepare_args(...)`；`ConfigError` → 打印 `错误: 配置文件 ... 校验失败: <字段路径>: <原因>`
+    并返回 **2**，不创建数据目录/DB/日志。
+  - `--preset KEY` 官方预设与 `ModePreset.to_cli_args(...)` 等价（测试 5 档逐字段等于 golden base）；
+    官方抢救预设不含镜像路径，CLI 仍需显式 `--make-image PATH`（`final-surgical` 无镜像按既有规则退出 2）；
+    `--preset conservative-scan` 等 quirk 与 `to_cli_args` 一致（无镜像时 retries=3 仍保持）。
+- **文档**：新增 `docs/PARAMETERS.md`（自动生成，测试校验一致）；`README.md` 新增 P2 章节并更新 V1.4.1 verify 说明；
+  `docs/RELEASE_NOTES_V1.4.1.md` 追加发布后补验附注；`docs/DEVLOG.md` 3.22 注记 + 新增 3.23；
+  `docs/HANDOFF_NEXT_SESSION.md` 更新为当前状态；`AGENTS.md` 同步当前版本/P2 模块/统计（360→396）。
+
+### 4. P2 测试与验证
+
+- 新增 `tests/test_v15_p2_parameters.py` **8 项**：目录字段/唯一性/分类、白名单精确 8 个与非白名单清单、
+  ScanConfig 全字段默认与目录一致、parser flags/dest 对齐、8 个可外置 argparse 默认 None 哨兵、
+  官方 5 档仍在范围且未被替代、`docs/PARAMETERS.md` 与 `render_markdown()` 一致、normalize 类型/容量解析。
+- 新增 `tests/test_v15_p2_config.py` **28 项**：合法 schema 规范化、BOM、非法 JSON/版本/NaN、
+  未知顶层/自定义字段、任意层级重复 key 路径、所有非白名单参数被拒（含 CLI 参数提示/不变量）、
+  类型与范围表、边界值、custom 定义/引用/extends/循环、scan 优先级（options > overrides > preset，
+  CLI 含显式 0）、check 推断 overrides/全局 options/custom 链、无 extends 基线、CLI `--preset` > 配置 preset、
+  官方 preset 与 `to_cli_args`/golden 等价、默认不读 CWD 配置、`resume/verify/...` 不识别新开关、
+  无效配置在创建 data-dir 前退出 2、端到端 check（配置生效 + CLI 覆盖 + 报告版本仍是 1.4.1）、
+  自定义 check 预设（extends quick-check）、端到端 scan（8 个白名单写入 DB `config_json`）与
+  rescue custom（extends gentle-rescue + --make-image，`status=done`）、无配置默认值保持与非法配置不写扫描。
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 396 tests — OK**
+  （360 + 36；日志 `tests\.tmp\full_p2_first.log`）；基线（改动前）`full_v141_baseline_before_p2.log` 360 OK。
+- golden `tests/golden/effective_config_v134.json` **未改**（逐字段 0 mismatch；SHA-256
+  `FFB1A93DF8D6D5A77CC79B4A6C28255093EBAF125BEBCC99DCF480F99941EFE6`）。
+- **状态（实现完成时点）**：P2 先在 1.4.1 工作树完成（全量 396 OK）；随后按用户指示完成发布前 4 项
+  （护栏文档核对、V1.5 配置合并 golden 27 场景、CLI `--preset` 优先级测试确认）并作为 **V1.5.0** 发布：
+  版本号 1.5.0、构建、冻结版冒烟 38 项、全量 423 项、commit/tag/push 见零补八节。
+
+---
 
 ## 零补六、V1.4.1：GUI 数据根目录选择/新建 + 源盘护栏 + H: 全量温柔抢救真机完成（2026-12-17）
 

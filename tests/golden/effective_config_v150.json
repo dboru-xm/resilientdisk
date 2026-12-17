@@ -1,0 +1,1368 @@
+{
+  "entries": [
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}"
+      ],
+      "case": "config_official_quick_check",
+      "config": {
+        "options": {
+          "retries": 1
+        },
+        "overrides": {
+          "quick-check": {
+            "timeout_s": 8.0
+          }
+        },
+        "preset": "quick-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "check",
+        "config": {
+          "block_size": 1048576,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 0.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": false,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 1,
+          "retry_delay_s": 0.0,
+          "skip_bad_files": false,
+          "skip_free": false,
+          "slow_ms": 500,
+          "start_offset": 0,
+          "timeout_s": 8.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "quick-check"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}"
+      ],
+      "case": "config_official_standard_check",
+      "config": {
+        "options": {
+          "slow_ms": 900
+        },
+        "overrides": {
+          "standard-check": {
+            "retries": 1
+          }
+        },
+        "preset": "standard-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "check",
+        "config": {
+          "block_size": 524288,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 0.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": false,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 1,
+          "retry_delay_s": 0.0,
+          "skip_bad_files": false,
+          "skip_free": false,
+          "slow_ms": 900,
+          "start_offset": 0,
+          "timeout_s": 10.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "standard-check"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}"
+      ],
+      "case": "config_official_conservative_scan",
+      "config": {
+        "options": {
+          "cooldown_s": 1.25
+        },
+        "overrides": {
+          "conservative-scan": {
+            "timeout_s": 12.0
+          }
+        },
+        "preset": "conservative-scan",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 65536,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.25,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 3,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 12.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "conservative-scan"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "rescue.img"
+      ],
+      "case": "config_official_gentle_rescue",
+      "config": {
+        "options": {
+          "cooldown_s": 2.0
+        },
+        "overrides": {
+          "gentle-rescue": {
+            "block_size": "256K"
+          }
+        },
+        "preset": "gentle-rescue",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 262144,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 2.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": true,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 64,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 3.0
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "rescue.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "gentle-rescue"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "rescue.img"
+      ],
+      "case": "config_official_very_slow_rescue",
+      "config": {
+        "options": {
+          "rescan_retries": 2
+        },
+        "overrides": {
+          "very-slow-rescue": {
+            "timeout_s": 5.0
+          }
+        },
+        "preset": "very-slow-rescue",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 4096,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.5,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 2,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 5.0
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "rescue.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "very-slow-rescue"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}"
+      ],
+      "case": "config_custom_check_extends_quick",
+      "config": {
+        "custom_presets": {
+          "daily-check": {
+            "command": "check",
+            "extends": "quick-check",
+            "label": "日常快检",
+            "options": {
+              "timeout_s": 6.0
+            }
+          }
+        },
+        "options": {
+          "retries": 1
+        },
+        "overrides": {
+          "daily-check": {
+            "slow_ms": 650
+          }
+        },
+        "preset": "daily-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "check",
+        "config": {
+          "block_size": 1048576,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 0.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": false,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 1,
+          "retry_delay_s": 0.0,
+          "skip_bad_files": false,
+          "skip_free": false,
+          "slow_ms": 650,
+          "start_offset": 0,
+          "timeout_s": 6.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "daily-check"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}"
+      ],
+      "case": "config_custom_scan_extends_official",
+      "config": {
+        "custom_presets": {
+          "slow-conservative": {
+            "command": "scan",
+            "extends": "conservative-scan",
+            "label": "慢保守扫描",
+            "options": {
+              "block_size": "128K",
+              "timeout_s": 15.0
+            }
+          }
+        },
+        "options": {
+          "slow_ms": 1200
+        },
+        "overrides": {
+          "slow-conservative": {
+            "rescan_step": "8K"
+          }
+        },
+        "preset": "slow-conservative",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 131072,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 8192,
+          "rescan_timeout_s": 2.0,
+          "retries": 3,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1200,
+          "start_offset": 0,
+          "timeout_s": 15.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "slow-conservative"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "mirror.img",
+        "--preset",
+        "child-rescue"
+      ],
+      "case": "config_custom_chain_extends_custom",
+      "config": {
+        "custom_presets": {
+          "child-rescue": {
+            "command": "scan",
+            "extends": "parent-rescue",
+            "label": "子抢救",
+            "options": {
+              "block_size": "128K",
+              "retries": 1
+            }
+          },
+          "parent-rescue": {
+            "command": "scan",
+            "extends": "gentle-rescue",
+            "label": "父抢救",
+            "options": {
+              "block_size": "256K",
+              "timeout_s": 4.0
+            }
+          }
+        },
+        "options": {
+          "cooldown_s": 2.5
+        },
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 131072,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 2.5,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": true,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 64,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 1,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 4.0
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "mirror.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "child-rescue"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}"
+      ],
+      "case": "config_custom_no_extends_check_baseline",
+      "config": {
+        "custom_presets": {
+          "plain-check": {
+            "command": "check",
+            "label": "普通自定义体检",
+            "options": {
+              "block_size": "256K",
+              "slow_ms": 700
+            }
+          }
+        },
+        "preset": "plain-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "check",
+        "config": {
+          "block_size": 262144,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 0.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": false,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 0.0,
+          "skip_bad_files": false,
+          "skip_free": false,
+          "slow_ms": 700,
+          "start_offset": 0,
+          "timeout_s": 10.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "plain-check"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--block-size",
+        "128K"
+      ],
+      "case": "config_cli_block_size_override",
+      "config": {
+        "options": {
+          "block_size": "256K",
+          "slow_ms": 800
+        },
+        "preset": "standard-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "check",
+        "config": {
+          "block_size": 131072,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 0.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": false,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 0.0,
+          "skip_bad_files": false,
+          "skip_free": false,
+          "slow_ms": 800,
+          "start_offset": 0,
+          "timeout_s": 10.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "standard-check"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--timeout",
+        "4.5"
+      ],
+      "case": "config_cli_timeout_override",
+      "config": {
+        "options": {
+          "timeout_s": 9.0
+        },
+        "overrides": {
+          "quick-check": {
+            "timeout_s": 8.0
+          }
+        },
+        "preset": "quick-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "check",
+        "config": {
+          "block_size": 1048576,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 0.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": false,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 0.0,
+          "skip_bad_files": false,
+          "skip_free": false,
+          "slow_ms": 500,
+          "start_offset": 0,
+          "timeout_s": 4.5
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": null
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "quick-check"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "rescue.img",
+        "--retries",
+        "0"
+      ],
+      "case": "config_cli_retries_zero_override",
+      "config": {
+        "options": {
+          "retries": 3
+        },
+        "overrides": {
+          "gentle-rescue": {
+            "retries": 2
+          }
+        },
+        "preset": "gentle-rescue",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 524288,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.5,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": true,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 64,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 3.0
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "rescue.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "gentle-rescue"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "mirror.img"
+      ],
+      "case": "config_cli_image_make",
+      "config": {
+        "options": {
+          "timeout_s": 2.5
+        },
+        "preset": "gentle-rescue",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 524288,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.5,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": true,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 64,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 2.5
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "mirror.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "gentle-rescue"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "cancel.img",
+        "--no-image"
+      ],
+      "case": "config_cli_no_image_cancel",
+      "config": {
+        "options": {
+          "block_size": "128K",
+          "timeout_s": 8.0
+        },
+        "preset": "conservative-scan",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 131072,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.0,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 33554432,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": false,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 3,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 8.0
+        },
+        "flags": {
+          "final_surgical": false,
+          "image_enabled": false,
+          "image_path": "cancel.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "conservative-scan"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "rescue.img",
+        "--preset",
+        "gentle-rescue"
+      ],
+      "case": "cli_preset_overrides_config_preset_quick_to_gentle",
+      "config": {
+        "custom_presets": {
+          "unused-check": {
+            "command": "check",
+            "options": {
+              "slow_ms": 222
+            }
+          }
+        },
+        "overrides": {
+          "quick-check": {
+            "slow_ms": 111
+          }
+        },
+        "preset": "quick-check",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 524288,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.5,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": true,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 64,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 3.0
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "rescue.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "gentle-rescue"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--make-image",
+        "vslow.img",
+        "--preset",
+        "very-slow-rescue"
+      ],
+      "case": "cli_preset_overrides_config_preset_same_command",
+      "config": {
+        "overrides": {
+          "conservative-scan": {
+            "slow_ms": 1200
+          }
+        },
+        "preset": "conservative-scan",
+        "schema_version": 1
+      },
+      "effective": {
+        "command": "scan",
+        "config": {
+          "block_size": 4096,
+          "checkpoint_s": 1.0,
+          "cooldown_s": 1.5,
+          "end_offset": 0,
+          "escape_after": 2,
+          "escape_max_step": 4194304,
+          "escape_step": 1048576,
+          "forced_escape_step": 4194304,
+          "gentle": true,
+          "health_min_interval_s": 5.0,
+          "inline_surgical": false,
+          "inline_surgical_escape_after": 8,
+          "inline_surgical_fail_stop": 16,
+          "inline_surgical_max_bytes": 1048576,
+          "inline_surgical_pause_every": 0,
+          "inline_surgical_pause_seconds": 0.5,
+          "inline_surgical_step": 4096,
+          "lost_after": 3,
+          "max_bytes": 0,
+          "probe_size": 4096,
+          "probe_timeout_s": 5.0,
+          "rate_bps": 0,
+          "rescan_enabled": true,
+          "rescan_retries": 0,
+          "rescan_step": 4096,
+          "rescan_timeout_s": 2.0,
+          "retries": 0,
+          "retry_delay_s": 1.0,
+          "skip_bad_files": true,
+          "skip_free": false,
+          "slow_ms": 1500,
+          "start_offset": 0,
+          "timeout_s": 3.0
+        },
+        "flags": {
+          "final_surgical": true,
+          "image_enabled": true,
+          "image_path": "vslow.img"
+        }
+      },
+      "kind": "effective",
+      "selected_preset": "very-slow-rescue"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_duplicate_key",
+      "config_raw": "{\"schema_version\": 1, \"options\": {\"timeout_s\": 5, \"timeout_s\": 6}}",
+      "error_message": "重复的键（同一对象内不允许重复 key）",
+      "error_path": "options.timeout_s",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_unknown_top_field",
+      "config": {
+        "outpt": {
+          "x": 1
+        },
+        "schema_version": 1
+      },
+      "error_message": "未知的顶层字段（允许: schema_version、preset、options、overrides、custom_presets）",
+      "error_path": "outpt",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_unknown_option",
+      "config": {
+        "options": {
+          "blok_size": "1M"
+        },
+        "schema_version": 1
+      },
+      "error_message": "未知参数（可外置白名单: block_size、timeout_s、slow_ms、cooldown_s、retries、rescan_step、rescan_timeout_s、rescan_retries；详见 docs/PARAMETERS.md）",
+      "error_path": "options.blok_size",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_type",
+      "config": {
+        "options": {
+          "slow_ms": "fast"
+        },
+        "schema_version": 1
+      },
+      "error_message": "必须是整数",
+      "error_path": "options.slow_ms",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_range",
+      "config": {
+        "options": {
+          "block_size": "128M"
+        },
+        "schema_version": 1
+      },
+      "error_message": "必须在范围内：≥ 1 B 且 ≤ 64 MB（当前 134217728）",
+      "error_path": "options.block_size",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_custom_shadow_official",
+      "config": {
+        "custom_presets": {
+          "gentle-rescue": {
+            "command": "scan"
+          }
+        },
+        "schema_version": 1
+      },
+      "error_message": "自定义预设不得冒用官方预设名 'gentle-rescue'（官方 5 档以 presets.py 为唯一权威）",
+      "error_path": "custom_presets.gentle-rescue",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_extends_cycle",
+      "config": {
+        "custom_presets": {
+          "a": {
+            "command": "scan",
+            "extends": "b"
+          },
+          "b": {
+            "command": "scan",
+            "extends": "a"
+          }
+        },
+        "schema_version": 1
+      },
+      "error_message": "extends 形成循环: a -> b -> a",
+      "error_path": "custom_presets.b.extends",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_guardrail_cli_only",
+      "config": {
+        "options": {
+          "lost_after": 5
+        },
+        "schema_version": 1
+      },
+      "error_message": "参数 lost_after 仅允许通过 CLI 显式指定（--lost-after），不能写入配置文件；该参数属于仅 CLI 可改的安全护栏，请改用 CLI 显式参数",
+      "error_path": "options.lost_after",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_fixed_health_min_interval",
+      "config": {
+        "options": {
+          "health_min_interval_s": 1.0
+        },
+        "schema_version": 1
+      },
+      "error_message": "该参数为硬编码不变量，不可配置（health_min_interval_s 当前没有 CLI 参数；配置文件与命令行都不能修改它）",
+      "error_path": "options.health_min_interval_s",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "scan",
+        "--volume",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_fixed_checkpoint",
+      "config": {
+        "options": {
+          "checkpoint_s": 2.0
+        },
+        "schema_version": 1
+      },
+      "error_message": "该参数为硬编码不变量，不可配置（checkpoint_s 当前没有 CLI 参数；配置文件与命令行都不能修改它）",
+      "error_path": "options.checkpoint_s",
+      "expect_exit": 2,
+      "kind": "error"
+    },
+    {
+      "argv": [
+        "check",
+        "E:",
+        "--config",
+        "{CONFIG}",
+        "--data-dir",
+        "{DATA_DIR}"
+      ],
+      "case": "error_command_incompatible",
+      "config": {
+        "options": {
+          "rescan_step": "8K"
+        },
+        "schema_version": 1
+      },
+      "error_message": "参数 rescan_step 仅适用于 scan，不适用于 check",
+      "error_path": "options.rescan_step",
+      "expect_exit": 2,
+      "kind": "error"
+    }
+  ],
+  "scenario_count": 27,
+  "schema": "resilientdisk.effective_config.v150",
+  "tool_version": "1.5.0"
+}

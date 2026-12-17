@@ -123,3 +123,20 @@ zip 解压 953 文件、exe SHA 一致、`--version` 0。
 - 旧 AppData DB 不自动迁移/合并；未改 CLI 默认配置值与校验文案；
 - 仍未包含（留待后续版本）：YAML/TOML/JSON 配置文件、ParameterSpec、ModeSpec/StageSpec 流水线、
   GUI 自定义预设、旧 AppData DB 自动迁移等。
+
+## 发布后补验：`verify 1` 通过（2026-12-17 22:31，不改动发布包/旧 tag）
+
+- 发布说明上方"未执行 `verify`"是**发布时**的历史状态；发布后已用 **V1.4.1 发布 exe**（`ResilientDisk 1.4.1`）
+  对同一测试数据根目录执行：
+  `resilientdisk.exe verify 1 --data-dir "D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64\28G"`。
+- 结果：退出码 **0**，结论 **✅ 通过**；读取镜像 `28G\ResilientDisk_Images\rescue_20261217_202058.img`
+  （31,004,295,168 B，`size_matches=true`）。
+  - **SHA-256**：`dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`
+  - **元数据抽检**：3 / 3 通过（BPB、$MFT、$MFTMirr）；失败 0
+  - **"先判坏后找回"4K 样本**：32 / 32 通过（来自 20 个找回区间；全零 0、失败 0、warnings 空）
+- 回填：`28G\resilientdisk.db` 的 `scans.verify_json`（scan #1，`ok=true`，`tool.version=1.4.1`，
+  `generated_at=2026-12-17T22:31:32+08:00`，4807 字符）；同目录报告新增
+  `28G\ResilientDisk_Reports\scan_20261217_202139\scan-1-verify.json`（7,994 B）与 `scan-1-verify.md`（2,949 B）；
+  日志 `28G\logs\resilientdisk_20261217_223100.log`。
+- 边界：`verify` 只读镜像文件，不打开物理设备；该命令向 28G **测试数据根目录**写入了 `verify_json`/报告/日志，
+  未改动旧 V1.3.2 证据目录，也未改动发布 zip/exe 或 tag。`verify` 抽检通过不等于逐字节证明全部数据正确。

@@ -77,6 +77,8 @@ from .cli_commands import *  # noqa: F401,F403
 from .cli_wizard import *  # noqa: F401,F403
 from .cli_parser import build_parser
 from .cli_dispatch import DISPATCH, READ_ONLY_COMMANDS
+from . import cli_config
+from .config_schema import ConfigError
 
 
 # --------------------------------------------------------------------------
@@ -129,6 +131,15 @@ def main(argv=None) -> int:
                 file=sys.stderr,
             )
             return 2
+        # P2：可选配置文件/预设（仅 scan/check，且只在显式 --config/--preset 或配置 preset 时生效）。
+        # 在任何目录/DB/日志写入之前完成校验；非法配置打印字段路径并退出 2。
+        if command in ("scan", "check"):
+            try:
+                args = cli_config.prepare_args(parser, argv, args, command)
+            except ConfigError as exc:
+                print(f"错误: {exc}", file=sys.stderr)
+                return 2
+            args._paths = paths
         try:
             paths.ensure_writable()
         except DataRootError as exc:

@@ -193,15 +193,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="关闭温柔模式（仍保留 --make-image 的镜像写入）",
     )
     p.add_argument("--cooldown", type=float, default=None, help="失败/逃逸跳跃后的强制冷却秒数（--gentle 默认 1.5）")
+    # P2：默认改为 None 仅用于检测"CLI 是否显式给出"（config_layer 优先级需要）；
+    # 实际默认值 4K / 2.0 / 0 由 config_merge 在 None 时恢复，行为不变。
     p.add_argument(
-        "--rescan-step", default="4K",
+        "--rescan-step", default=None,
         help="第二轮回头补扫步长（默认 4K；遇坏区可用更小值）",
     )
     p.add_argument(
-        "--rescan-timeout", type=float, default=2.0,
+        "--rescan-timeout", type=float, default=None,
         help="第二轮回头补扫单次读取超时秒数（默认 2s）",
     )
-    p.add_argument("--rescan-retries", type=int, default=0, help="第二轮补扫重试次数（默认 0）")
+    p.add_argument("--rescan-retries", type=int, default=None, help="第二轮补扫重试次数（默认 0）")
     p.add_argument("--no-rescan", action="store_true", help="关闭第二轮回头补扫")
     p.add_argument(
         "--auto-reset", dest="auto_reset", action="store_true", default=True,
@@ -241,6 +243,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--allow-large", action="store_true",
         help="目标容量 >128GB 时不再询问（用于确实要全量镜像的大容量设备）",
+    )
+    p.add_argument(
+        "--config", metavar="PATH", default=None,
+        help="P2 可选 JSON 配置文件（默认不加载任何文件；仅显式指定才读取；非法配置退出 2 并报字段路径）",
+    )
+    p.add_argument(
+        "--preset", metavar="KEY", default=None,
+        help="P2 选择模式预设（官方 5 档或配置文件 custom_presets 中的名称；CLI > 配置 preset；"
+             "抢救预设仍需显式 --make-image PATH）",
     )
     p.set_defaults(func=DISPATCH["scan"])
 
@@ -283,6 +294,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output-dir", "--out", dest="output_dir", help="体检报告目录（默认 <data-dir>/ResilientDisk_Reports/check_<时间戳>/）")
     p.add_argument("--no-open", action="store_true", help="体检完成后不自动打开报告目录")
     p.add_argument("--yes", "-y", action="store_true", help="跳过开始确认")
+    p.add_argument(
+        "--config", metavar="PATH", default=None,
+        help="P2 可选 JSON 配置文件（默认不加载任何文件；仅显式指定才读取；非法配置退出 2 并报字段路径）",
+    )
+    p.add_argument(
+        "--preset", metavar="KEY", default=None,
+        help="P2 选择模式预设（官方 5 档或配置文件 custom_presets 中的名称；CLI > 配置 preset）",
+    )
     p.set_defaults(func=DISPATCH["check"])
 
     p = sub.add_parser("resume", parents=[common], help="从断点续传")

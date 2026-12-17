@@ -1152,9 +1152,151 @@ V1.4.1 是针对用户实测反馈的最小 GUI 改动：V1.4.0 明确未做 GUI
     人工拔插后于 20:28:49:912 从断点 LBA 17006480 / offset 8,707,317,760 恢复，继续扫描并完成 final 4K。
   - 证据：`28G\logs\resilientdisk_20261217_202139.log`、`28G\ResilientDisk_Reports\scan_20261217_202139\`
     （`scan-1-report.md/.json/.html` 及 CSV，`tool.version=1.4.1`）。
-  - **边界**：H: 全程只读，无写入/新建目录测试；**未执行 `verify`**（`verify_json` 为空），
-    不宣称镜像完整性校验通过。新目录创建验证在 D: 的 `28G` 完成。
+  - **边界**：H: 全程只读，无写入/新建目录测试；发布时**未执行 `verify`**（当时 `verify_json` 为空），
+    发布说明不宣称镜像完整性校验通过。新目录创建验证在 D: 的 `28G` 完成；发布后补验结果见 3.23。
 - 发布：`v1.4.1` 已创建并推送；构建产物与 SHA256 见 `docs/RELEASE_NOTES_V1.4.1.md` / `PROGRESS.md` 零补六。
+
+### 3.23 V1.4.1 `verify 1` 补验 + P2 / V1.5.0：ParameterSpec 参数目录 + 可选 JSON 配置（2026-12-17 发布）
+
+#### A. `verify 1` 补验（不改代码、不改发布包/旧 tag）
+
+- 用 V1.4.1 发布 exe 对 `D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64\28G` 执行
+  `resilientdisk.exe verify 1 --data-dir ...\28G`：退出 0、结论通过。
+- 镜像 31,004,295,168 B；SHA-256 `dbb63ee67507b0b57667567efea26a638c4b6d931175828a0c26600ae1a10f29`；
+  元数据 3/3；找回 4K 样本 32/32（20 个找回区间；全零 0、失败 0、warnings 空）。
+- 回填：`scans.verify_json`（scan #1，`ok=true`，4807 字符，`tool.version=1.4.1`）；新增
+  `scan-1-verify.json`（7,994 B）/ `scan-1-verify.md`（2,949 B）与日志
+  `resilientdisk_20261217_223100.log`。只读镜像、不打开物理设备；仅写 28G 测试数据根。
+
+#### B. P2 设计确认（用户 2026-12-17 确认）
+
+- 格式：**JSON**（标准库零依赖，Python 3.10~3.12 一致；不引 TOML/YAML/PyYAML）。
+- 首批可外置：**最小数值白名单 8 个**：`block_size`、`timeout_s`、`slow_ms`、`cooldown_s`、`retries`、
+  `rescan_step`、`rescan_timeout_s`、`rescan_retries`。
+- 允许 `custom_presets` / `extends` / `--preset KEY`；自定义预设必填 `command: scan|check`，不得冒用官方名。
+- 布尔参数本轮不外置、不新增 `--open` 等反向开关；路径参数本轮不开放。
+- 不改扫描行为：`scan.py`、`check.py`、DB schema、报告 JSON 字段、GUI、resume 路径均未改；golden 未改。
+
+#### C. 参数目录 `resilientdisk/parameters.py`（新）
+
+- `ParameterSpec`（frozen dataclass）字段：`name`、`type`（int/float/size/bool）、`default`、范围
+  （`min_value`/`max_value`/`min_inclusive`/`max_inclusive`，派生 `range` 文本）、`commands`（用户可
+  指定的命令集合）、`cli_flags`、`cli_dest`、`exposure`、`risk_level`、`description`；属性
+  `externalizable = (exposure == "config")`。
+- `PARAMETERS` 共 **48** 项：全部 33 个 `ScanConfig` 字段 + final_surgical 三参数 + 非 ScanConfig 的
+  CLI 安全护栏（max_files/allow_large/overwrite_image/no_fs/no_open/auto_reset*/reset_*/mountvol_*/
+  manual_wait 等）。测试校验 `ScanConfig` 每字段都在目录中且默认值相同。
+- 三级分类：
+  - `config`（8 个，risk=low）：可写入配置任何位置；
+  - `cli-only`（risk=medium/high）：仅 CLI 显式；配置出现 → 退出 2 并提示对应 CLI 参数；
+    包括 `lost_after`、`escape_*`、`probe_*`、`forced_escape_step`、inline/final surgical 保护参数、
+    `allow_large`、`overwrite_image`、`reset_fail_limit`、`manual_wait`、`auto_reset*`、`mountvol_*` 等；
+  - `fixed`（risk=invariant）：无 CLI 参数也不可配置。核对现有参数后发现交接文档列为护栏的
+    `health_min_interval_s` 实际**没有** CLI 参数（`checkpoint_s` 同样），因此按事实归为硬编码不变量，
+    配置出现同样退出 2，但不误导用户"用 CLI"。
+- `normalize_config_value` 按目录做类型/范围规范化（size 接受 JSON 整数或 `"256K"` 字符串；拒绝 bool
+  冒充 int、非有限浮点、越界）；`render_markdown()` 生成 `docs/PARAMETERS.md`（测试逐字符校验一致）。
+- CLI 与目录对齐由测试守卫：规则中每个 `cli_flags` 在对应子命令解析器存在且 `dest` 一致；8 个可外置
+  参数的 argparse 默认都是 `None` 哨兵（用于检测"CLI 显式"）。
+
+#### D. 配置 schema `resilientdisk/config_schema.py`（新，纯标准库，不导入 CLI）
+
+- 顶层允许：`schema_version`（必填，整数 1）、`preset`、`options`、`overrides`、`custom_presets`；未知字段报错。
+- `LoadedConfig` / `CustomPreset` 为校验后的不可变快照；所有数值先规范化（size → int 字节，float → float）。
+- 校验：JSON 语法/UTF-8(BOM 可)/顶层对象；`object_pairs_hook` 检测**任意层级重复 key**并报路径；
+  拒绝 NaN/Infinity；参数名必须存在且 `externalizable`（否则区分"仅 CLI（附 CLI 参数）"与"硬编码不变量"）；
+  类型/范围；命令兼容（`rescan_*` 仅 scan：`options.rescan_step` 用于 check → `options.rescan_step: ...`；
+  `overrides.quick-check.rescan_step`、`custom_presets.c.options.rescan_retries` 在 load 阶段报错）。
+- `custom_presets.<key>`：key 匹配 `^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`，不得等于官方 5 档名；
+  `command` 必填且 ∈ {scan, check}；`label` 非空字符串（缺省=key）；`extends` 须为官方或本文件自定义预设、
+  命令一致、不能自指/循环（DFS 检测；报闭合边路径 e.g. `custom_presets.b.extends: ... a -> b -> a`）。
+- `overrides.<key>`：key 须为官方或自定义预设名；按其 command 校验参数适用性；value 必须是对象。
+- 预设展开纯函数 `preset_option_tokens(loaded, key, command)`：官方预设直接把
+  `ModePreset.to_cli_args(target, image_path=None)` 的前缀剥离成选项 token（不复制官方定义）；
+  custom 递归展开 `extends` 链后追加自身 `options` 对应的 CLI token（后续同名选项覆盖先前值）。
+  `merged_config_values(loaded, preset_key, command)`：先 `overrides[preset_key]` 再 `options`（后者覆盖前者）。
+- `default_selected_preset(args, command)`：check → quick-check/standard-check；scan → `--conservative`
+  时为 conservative-scan，否则 None（普通 scan 的临时标志组合不视为命名预设）。
+
+#### E. CLI 接入 `resilientdisk/cli_config.py`（新）+ 最小改动
+
+- `cli_parser.py`：scan/check 新增 `--config PATH`、`--preset KEY`（其他子命令没有，argparse 退出 2）。
+  scan 的 `--rescan-step/--rescan-timeout/--rescan-retries` 默认值从 `"4K"/2.0/0` 改为 `None` 哨兵；
+  `config_merge._resolve_scan` 在 None 时恢复 4096/2.0/0，默认 effective 逐字段不变（golden 通过）。
+- `cli.py main()`：在源盘护栏之后、`paths.ensure_writable()` **之前**调用
+  `cli_config.prepare_args(parser, argv, args, command)`（仅 scan/check）；`ConfigError` → 打印
+  `错误: 配置文件 ... 校验失败: <字段路径>: <原因>` 并返回 **2**，不创建数据目录/DB/日志。
+- `cli_config.prepare_args`：
+  1. 仅当 `--config` 显式给出才 `load_config`；`selected = args.preset or loaded.preset`；
+  2. 若有 selected：取 `preset_option_tokens`；在原始 argv 的**子命令 token 之后**插入预设 token
+     （保留命令前全局 `--data-dir/--db`）并重新用同一解析器解析——因此预设先应用、用户后续 CLI 显式覆盖之
+     （含 `--no-gentle` 等既有开关、显式 0 值）；未改变任何旧 argv 的解析结果；
+  3. 用**原始解析结果**判断 8 个白名单字段哪些是 CLI 显式（非 None 哨兵）；配置层
+     `merged_config_values` 中未被 CLI 显式覆盖的字段写回最终 Namespace 的 argparse dest
+     （`timeout_s→timeout`、`cooldown_s→cooldown`、`rescan_timeout_s→rescan_timeout` 等）；
+  4. 记录 `_loaded_config/_selected_preset/_config_applied`（仅内存 Namespace）。
+- 优先级实现为：预设 token 先行 → 配置层写回（不覆盖 CLI 显式）→ CLI 显式保留；
+  配置层内部 `options` 后应用覆盖 `overrides`。官方 `--preset KEY` 与 `ModePreset.to_cli_args(...)` 的
+  effective config 逐字段等价（5 档测试，等于 golden base）。
+- `--preset` 官方抢救预设不含镜像路径：`scan --volume E --preset gentle-rescue` 仍需 `--make-image PATH`
+  （`final-surgical` 无镜像按既有规则退出 2）；`--preset conservative-scan` 等既有 quirk 与
+  `to_cli_args` 完全一致（例如保守扫描无镜像时 retries=3 仍保持）。
+
+#### F. 测试与文档
+
+- 新增 `tests/test_v15_p2_parameters.py` **8 项**：目录字段/分类/白名单精确 8 项、ScanConfig 全字段默认、
+  parser flags/dest 对齐、None 哨兵、官方预设仍在目录范围内、文档生成一致、normalize 类型/容量解析。
+- 新增 `tests/test_v15_p2_config.py` **28 项**：合法 schema 规范化、BOM、非法 JSON/版本/常量、
+  未知字段、任意层级重复 key、所有非白名单参数被拒（含 CLI 提示/不变量）、类型与范围表、
+  边界值、custom 定义/引用/extends/循环、scan/check 优先级（含显式 0）、check 推断 overrides、
+  custom 链、无 extends 基线、CLI `--preset` > 配置 preset、官方 preset 与 to_cli_args/golden 等价、
+  默认不读 CWD 文件、`resume/verify/...` 不识别开关、无效配置在创建 data-dir 前退出 2、
+  端到端 check（配置生效/CLI 覆盖）、自定义 check 预设（extends quick-check）、
+  端到端 scan（8 个白名单写入 DB config_json）与 rescue custom（extends gentle-rescue + make-image）。
+- 全量：`python -m unittest discover -s tests -t tests -v` → **Ran 396 tests — OK**
+  （360 + 36；日志 `tests\.tmp\full_p2_first.log`）；golden `effective_config_v134.json` **未改**
+  （SHA-256 `FFB1A93DF8D6D5A77CC79B4A6C28255093EBAF125BEBCC99DCF480F99941EFE6`）。
+- 文档：`docs/PARAMETERS.md`（自动生成）、`README.md` 新增 P2 章节、`PROGRESS.md` 零补七/零补八、
+  `docs/RELEASE_NOTES_V1.4.1.md` 补验附注、本文件 3.23、`docs/HANDOFF_NEXT_SESSION.md` 更新。
+
+#### G. V1.5.0 发布前 4 项与最终发布（2026-12-17）
+
+- **V1.4.1 补验归档**：`v1.4.1` tag 未重打（仍 `811eddd`，tag 对象 `36ac6d96…`）；V1.5.0 的
+  `docs/RELEASE_NOTES_V1.5.0.md` 新增「V1.4.1 补验」一节（verify 1 通过 / SHA-256 `dbb63ee6…a10f29` /
+  元数据 3/3 / 找回 4K 样本 32/32）；master 上的 `docs/RELEASE_NOTES_V1.4.1.md` 保留存档、不再改动。
+- **护栏逐个核对（只修文档+提示文案，不改分类逻辑）**：有真实 CLI 参数的护栏 → `cli-only`，配置出现退出 2
+  并提示“请改用 CLI 显式参数”（附实际 flag）：`lost_after`、`reset_fail_limit`、`manual_wait`、
+  `escape_after`/`escape_step`/`escape_max_step`/`forced_escape_step`、`probe_size`/`probe_timeout_s`、
+  `inline_surgical` 及 `inline_surgical_step`/`max_bytes`/`escape_after`/`fail_stop`/`pause_every`/`pause_seconds`、
+  `final_surgical` 及 `final_surgical_pause_every`/`final_surgical_pause_seconds`、`allow_large`、`overwrite_image`、
+  `auto_reset`/`reset_wait`/`auto_reset_attempts`/`reset_fail_limit`、`mountvol_reset`/`mountvol_scrub` 等。
+  无任何 CLI 参数的只有 `health_min_interval_s`（内部固定 5.0）与 `checkpoint_s`（内部固定 1.0）→ `fixed`，
+  配置出现退出 2 并提示“该参数为硬编码不变量，不可配置”。`render_markdown()` 新增核对表 → `docs/PARAMETERS.md`；
+  `HANDOFF_NEXT_SESSION.md` 增补逐项表；测试断言两类文案与 fixed 无 argparse 选项/dest。
+- **V1.5 配置合并 golden**：新增 `tests/golden/effective_config_v150.json`（36,717 B，SHA-256
+  `6C084E58A4368DEB0ABB9A1C5C5A9439DD2B2F9D142EF36D4506BC4ADC5E58BA`；schema
+  `resilientdisk.effective_config.v150`，`tool_version=1.5.0`，**27 场景 = 16 有效 + 11 非法**）与
+  `tests/test_v150_config_golden.py`（一场景一条独立 unittest，共 27 条）。有效场景冻结 `EffectiveConfig.to_dict()`
+  + `_selected_preset`；非法场景冻结退出码 2 / `ConfigError.path` / message 并断言不建 data-dir。
+  覆盖：官方 5 档；custom+extends（含链、无 extends 基线）；CLI 显式 `--block-size`/`--timeout`/`--retries 0`/
+  `--make-image`/`--no-image`；`--preset` CLI > 配置 preset（含 `preset=quick-check` + `--preset gentle-rescue`）；
+  重复 key、未知顶层字段/未知参数、类型/范围错误、custom 冒用官方名、extends 循环、护栏两类文案、命令不兼容。
+- **`--preset` 优先级**：`cli_preset_overrides_config_preset_quick_to_gentle` 场景 `selected_preset=gentle-rescue`，
+  最终值 block 512K / timeout 3.0 / slow 1500ms / cooldown 1.5s / retries 0 / gentle/inline/final=True /
+  escape_max_step 4MiB / image `rescue.img`；`overrides.quick-check.slow_ms=111` 未生效。冻结版 exe 同样验证
+  `status=done` 且 DB config_json 为 gentle-rescue 值。
+- **版本/构建/冒烟**：版本三处 1.5.0（`version_info.txt` `(1,5,0,0)`/`1.5.0.0`）；`build_exe.bat --skip-smoke` 退出 0
+  （`tests\.tmp\build_v150.log`）；exe 2,383,866 B / SHA256
+  `DE11885EEA62113B39765032DDC91DD16F4362A04D6E7E923EFAA4A41A2EB718`；onedir 27,904,144 B / 953 文件；
+  `dist\resilientdisk-V1.5.0-win64.zip` 12,063,535 B / 954 条目（953 文件 + 1 目录）/ SHA256
+  `1E2944A088284189ECEC6EA0BE0410CF7AB3691324E93E63DBC84DECB4886CF8`；zip 解包 exe SHA 一致、`--version 1.5.0`。
+  冻结版冒烟 `tests\.tmp\frozen_smoke_v150.py` **38 项全部 PASS**（`tests\.tmp\frozen_v150_smoke.log`）。
+  全量 **Ran 423 tests — OK**（`tests\.tmp\full_v150_first.log`；360 + 36 + 27）。
+- **发布**：升版本号/版本断言 → commit `release: V1.5.0 - ParameterSpec catalog, optional JSON config, --preset, V1.5.0 golden`
+  → annotated tag `v1.5.0` → 推送 `origin master` 与 `origin refs/tags/v1.5.0`；推送前后核对 `v1.4.0`
+  （tag 对象 `a4aa73a8…` → commit `bd513c1a…`）与 `v1.4.1`（tag 对象 `36ac6d96…` → commit `811eddd6…`）未动。
+  新增 `docs/RELEASE_NOTES_V1.5.0.md`；README/PROGRESS/AGENTS/HANDOFF/RELEASE_WORKFLOW 同步；Gitee Release
+  附件由用户网页上传/确认。
 
 ---
 

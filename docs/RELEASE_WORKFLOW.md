@@ -64,6 +64,7 @@ git ls-remote --heads --tags origin
 | `v1.3.3` | 0a4e63b（tag 对象 `622b50c`） | 已推送（2026-12-16） | check 逃逸节流误判修复、跨阈值必检、退出前最终健康确认、1110 诊断、体检报告已验证/未验证口径 |
 | `v1.3.4` | 见 `git log -1` / `git ls-remote --tags origin` | 已推送（2026-12-17） | 纯护栏 + 最小试点（config_merge、golden 26 场景、CLI 冒烟、check 复验；无 CLI 行为变化） |
 | `v1.4.0` | 见 `git log -1` / `git ls-remote --tags origin` | 本版发布 | 可携带数据根目录（PathResolver）+ CLI 结构最小拆分；仅新增此 tag，旧 tag 不动 |
+| `v1.4.1` | 见 `git log -1` / `git ls-remote --tags origin` | 本版发布 | GUI 数据根目录选择/新建 + 源盘护栏；H: 全量温柔抢救镜像真机完成（verify 未执行）；仅新增此 tag，旧 tag 不动 |
 
 > 注：`docs/HANDOFF_NEXT_SESSION.md`、`PROGRESS.md` 仅记录交接与进度；标签的权威指向以 `git ls-remote --tags origin` 为准。
 

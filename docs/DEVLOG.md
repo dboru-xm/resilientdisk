@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.4.1**（测试构建，待真机实测回填后发布；2026-12-17）。
+> 当前版本：**V1.4.1**（2026-12-17）。
 
 ---
 
@@ -42,7 +42,7 @@
 | 护栏与最小试点（V1.3.4） | V1.4.0 工程易用化重构前建立测试护栏 | ✅ effective config golden（5 档 × 26 场景）、CLI 冒烟、check 复验；`config_merge.resolve_effective_config` 字段级合并纯函数，CLI 行为不变 |
 | 可携带数据根目录（V1.4.0） | DB/计划/报告/镜像/日志统一，可指定根目录，只读尽早失败 | ✅ `paths.PathResolver` / `--data-dir` / `--db` / `--output-dir` / `RESILIENTDISK_LOG_DIR`；默认冻结 exe 同目录、源码 CWD；只读根目录退出 2 提示 `--data-dir`；旧 AppData DB 仅提示不迁移 |
 | CLI 结构最小拆分（V1.4.0） | façade 兼容旧名字与共享状态，零行为变化 | ✅ `cli_parser/cli_dispatch/cli_commands/cli_wizard/cli_support` + `cli.py` façade；17 命令注册表；golden 逐字段不变 |
-| GUI 数据根目录（V1.4.1） | 双击 GUI 也能选择/新建数据根目录，避免 `--data-dir` 指向源盘 | 🧪 测试构建：数据目录输入框 +「选择…」「新建…」；开始/恢复上次传 `--data-dir`；CLI `scan/check/bind` 源盘数据目录护栏；10 项新测试；待 H: 真机实测回填 |
+| GUI 数据根目录（V1.4.1） | 双击 GUI 也能选择/新建数据根目录，避免 `--data-dir` 指向源盘 | ✅ 数据目录输入框 +「选择…」「新建…」；开始/恢复上次传 `--data-dir`；CLI `scan/check/bind` 源盘数据目录护栏；10 项新测试；H: 全量温柔抢救镜像真机完成（2026-12-17；`verify` 未执行） |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -52,14 +52,16 @@
 
 ### 1.2 版本历史
 
-- **V1.4.1（2026-12-17，测试构建待真机实测回填）**：GUI 新增「数据目录」输入框与「选择…」「新建…」
+- **V1.4.1（2026-12-17）**：GUI 新增「数据目录」输入框与「选择…」「新建…」
   入口（系统目录对话框可新建文件夹；不存在的目录由 `PathResolver.ensure_writable()` 自动创建并检查可写）；
   开始/恢复上次都传 `--data-dir`，恢复上次读取所选目录的 DB；默认镜像/报告路径随所选数据目录变化；
   `gui.job_argv_for` 新增可选 `data_dir`（旧调用形状不变）；`validate_data_dir` 纯逻辑校验。
   CLI `main()` 对 `scan/check/bind` 增加源盘数据目录护栏：`--data-dir` 在待操作源盘上时在任何写入前
   退出 2。新增 `tests/test_v141_gui_data_dir.py` 10 项，全量 **360** 项通过。不改 `scan.py` 状态机、
-  `check.py` 口径、DB schema、报告 JSON 字段、CLI 默认配置值/校验文案；**尚未创建 tag/发布 Release，
-  实测结果待回填**。DEVLOG 3.22。
+  `check.py` 口径、DB schema、报告 JSON 字段、CLI 默认配置值/校验文案。真机 H: 用 GUI「新建…」的
+  `28G` 数据目录完成全量温柔抢救镜像：`status=done`、镜像写入 31,004,295,168 B、inline 找回
+  6,295,552 B、final 4K 找回 356,352 B、最终坏块 1,474,560 B；1 次掉盘后软复位失败熔断，人工拔插
+  从断点恢复并完成（`verify` 未执行，不宣称镜像完整性校验通过）。已发布 `v1.4.1`。DEVLOG 3.22。
 - **V1.4.0（2026-12-17）**：MINOR、向后兼容，只做两件最小变动：① **可携带数据根目录**：
   新增 `resilientdisk/paths.py` 的 `PathResolver`，所有持久数据统一在 `<data_root>/`
   （`resilientdisk.db`、`scans/<id>/plan.jsonl`、`ResilientDisk_Reports/`、
@@ -1100,7 +1102,7 @@ V1.4.0 只做两件最小变动：① 可携带数据根目录（统一 `PathRes
 
 ---
 
-### 3.22 V1.4.1：GUI 数据根目录选择/新建 + 源盘护栏（测试构建，待真机实测回填）
+### 3.22 V1.4.1：GUI 数据根目录选择/新建 + 源盘护栏 + H: 全量温柔抢救真机完成（2026-12-17）
 
 #### 定位
 
@@ -1135,7 +1137,24 @@ V1.4.1 是针对用户实测反馈的最小 GUI 改动：V1.4.0 明确未做 GUI
 #### 测试与状态
 
 - 全量：`Ran 360 tests — OK`（350 + 10；日志 `tests\.tmp\full_v141_first.log`）；golden 未改；
-- **测试构建，尚未创建 tag/发布 Release**；待用户用 1.4.1 真机实测后回填实测记录/构建产物再发布。
+- **V1.4.1 真机实测（2026-12-17）**：用户在 V1.4.1 GUI 点击「新建…」创建数据根目录
+  `D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64\28G`，数据目录下生成 `resilientdisk.db`、
+  `scans\1\plan.jsonl`、`ResilientDisk_Images\`、`ResilientDisk_Reports\`、`logs\`；对 H:
+  （NTFS，31,004,295,168 B / 28.9 GB）执行全量温柔抢救模式：
+  - 结果：`status=done`、退出 0、`image_written_bytes=31,004,295,168`（镜像文件
+    `ResilientDisk_Images\rescue_20261217_202058.img` 实际大小 31,004,295,168 B）；耗时 **427.19 s**；
+    `scanned_bytes=31,002,464,256`、`healthy_bytes=31,002,464,256`、慢块 0；`bad_bytes=1,830,912`、
+    `verified_bad_bytes=1,474,560`、`escaped_bytes=0`；inline surgical 15 次找回 **6,295,552 B**；
+    final 4K 13 个 job 全部完成找回 **356,352 B**；深度找回合计 **6,651,904 B**（6.34 MB）；
+    最终报告 bad_blocks 93 / clusters 12 / files 20 / affected 0。
+  - 掉盘与恢复：20:24:56 发生 1 次掉线（`health_offline=1`；online 26 / offline 1），自动软复位尝试 1 次失败
+    （`auto_reset_success=0`、`auto_reset_circuit_broken=1`，pnputil 返回成功但轮询 ACCESS_DENIED/盘符消失）；
+    人工拔插后于 20:28:49:912 从断点 LBA 17006480 / offset 8,707,317,760 恢复，继续扫描并完成 final 4K。
+  - 证据：`28G\logs\resilientdisk_20261217_202139.log`、`28G\ResilientDisk_Reports\scan_20261217_202139\`
+    （`scan-1-report.md/.json/.html` 及 CSV，`tool.version=1.4.1`）。
+  - **边界**：H: 全程只读，无写入/新建目录测试；**未执行 `verify`**（`verify_json` 为空），
+    不宣称镜像完整性校验通过。新目录创建验证在 D: 的 `28G` 完成。
+- 发布：`v1.4.1` 已创建并推送；构建产物与 SHA256 见 `docs/RELEASE_NOTES_V1.4.1.md` / `PROGRESS.md` 零补六。
 
 ---
 

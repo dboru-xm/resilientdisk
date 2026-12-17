@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.4.1**（测试构建待真机实测回填）。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.4.1**（2026-12-17 发布）。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -156,13 +156,19 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
     DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/校验文案。golden
     `effective_config_v134.json` 逐字段不变（0 mismatch，文件未改）；新增
     `test_v140_paths.py` 14 项 + `test_v140_cli_split.py` 8 项，全量 **350** 项通过。DEVLOG 3.21。
-18. V1.4.1（测试构建，待用户真机实测后回填文档再发布）：GUI 新增「数据目录」输入框与「选择…」「新建…」
+18. V1.4.1（2026-12-17 发布）：GUI 新增「数据目录」输入框与「选择…」「新建…」
     按钮（系统目录对话框可新建文件夹；「新建…」输入不存在的路径后自动创建并检查可写）；`job_argv_for`
     新增可选 `data_dir`（旧调用形状不变），开始/恢复上次均传 `--data-dir`，「恢复上次」读取所选目录的 DB；
     默认镜像/报告路径随所选数据目录变化；`validate_data_dir` 拒绝空/文件/源盘目录且不创建目录。
     CLI `main()` 对 `scan/check/bind` 增加源盘数据目录护栏：`--data-dir` 在待操作源盘上时在任何写入前
     退出 2。新增 `tests/test_v141_gui_data_dir.py` **10 项**，全量 **360** 项通过；不改 scan/check 逻辑、
-    DB schema、报告 JSON 字段、CLI 默认配置值/校验文案。实测结果待回填；暂不发布 tag/Release。
+    DB schema、报告 JSON 字段、CLI 默认配置值/校验文案。H: 真机实测：用户用 V1.4.1 GUI「新建…」创建
+    数据目录 `D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64\28G`，对 H:（NTFS 28.9 GB）完成
+    **全量温柔抢救镜像**：`status=done`、耗时 427.19 s、镜像写入 31,004,295,168 B、inline 4K 找回
+    6,295,552 B、final 4K 找回 356,352 B、最终坏块 1,474,560 B、深度找回合计 6,651,904 B；
+    1 次掉盘（`health_offline=1`）后软复位失败熔断 1 次，人工拔插后 20:28:49 从断点恢复并完成扫描与
+    final 4K；**未执行 `verify`，不宣称镜像完整性校验通过**。全量 **360** 项通过，golden 未改；
+    已创建并推送 tag `v1.4.1`（详见 `PROGRESS.md` 零补六 / `docs/RELEASE_NOTES_V1.4.1.md`）。
 
 ## 统计口径
 
@@ -214,8 +220,9 @@ python -m unittest discover -s tests -t tests -v
   但只接受唯一命中；找不到或出现歧义时仍需人工在磁盘管理确认。
 - 逃逸模式会把坏区边界外最多一个跳跃步长保守标记为坏块，第二轮 4K 补扫会修正。
 - 4Kn 设备未实机验证；代码已覆盖对齐与两种几何布局。
-- V1.3.3 已用合成/单元测试修复 check 逃逸节流误判（跨阈值必检 + 逃逸退出前最终健康确认）；
-  真机复测前不宣称实盘通过。V1.3.2 起 inline 块内失败 4K 不再每个都立即健康检查（改为连续失败阈值 + 5s 节流），首次判
+- V1.3.3 已在 H: 真机复测通过（2026-12-17；标准体检 99.981% 健康 / 快速体检 99.964% 健康，在线逃逸
+  11/9 次、离线 0 次）；V1.4.1 H: 全量温柔抢救镜像真机完成但 `verify` 未执行，不宣称镜像完整性校验通过。
+  V1.3.2 起 inline 块内失败 4K 不再每个都立即健康检查（改为连续失败阈值 + 5s 节流），首次判
   离线后有 0.5s 复测（最多 2 次）；但仍无法排除极端设备触发软复位。`pnputil` 返回 50/3010 时
   需要手动拔插或重启 Windows；不想承担可用旧命令 `scan --gentle --make-image PATH`
   （不带 `--inline-surgical --final-surgical`）。
@@ -233,6 +240,7 @@ python -m unittest discover -s tests -t tests -v
 - `PROGRESS.md`：V1.3.4 / V1.3.3 / V1.3.2 / V1.3.1 / V1.3.0 / V1.2.0 / V1.1.1 / V1.1.0 记录、验证、构建产物、待办（SignPath）。
 - `docs/RELEASE_WORKFLOW.md`：版本 tag 与发布流程（tag 不可变、交付即推、展示层合并小版本）。
 - `docs/RELEASE_NOTES_V1.4.0.md`：V1.4.0 Release 说明（可携带数据根目录 + CLI 结构最小拆分）。
+- `docs/RELEASE_NOTES_V1.4.1.md`：V1.4.1 Release 说明（GUI 数据根目录 + 源盘护栏 + H: 全量温柔抢救真机结果）。
 - `docs/RELEASE_NOTES_V1.3.4.md`：V1.3.4 Release 说明（纯护栏 + 最小配置合并试点、golden 快照、复验结果）。
 - `docs/RELEASE_NOTES_V1.3.3.md`：V1.3.3 Release 说明（check 逃逸误判修复、测试、发布包）。
 - `docs/RELEASE_NOTES_V1.3.2.md`：V1.3.2 Release 说明（健康判定修复、真实 scan #8 复盘、发布包）。

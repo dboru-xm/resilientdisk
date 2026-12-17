@@ -1,7 +1,7 @@
 # ResilientDisk 进度
 
 > 更新时间：2026-12-17
-> 版本：**V1.4.1**（测试构建，待真机实测回填后发布）
+> 版本：**V1.4.1**（2026-12-17 发布）
 > 代码位置：`D:\ResilientDisk`
 > 结论：V1.0.0 在真实濒死录音笔上完成 4 小时极限实测（131 次掉盘、131 次软复位、
 > 0 次成功、130 次物理拔插）；据此完成 V1.0.1 收尾修复。V1.1.0 针对“完整扫完
@@ -31,11 +31,11 @@
 > ModeSpec/StageSpec、GUI 目录选择器、旧 AppData DB 自动迁移；新增 22 项测试，全量 **350 项通过**，
 > golden `effective_config_v134.json` 逐字段不变；V1.3.3 check 修复已于 **2026-12-17 在 H: 真机复测通过**
 > （标准体检健康率 99.981%、快速体检 99.964%；在线逃逸 11/9 次、离线 0 次，未触发离线熔断；
-> H: 镜像尚未跑完，不宣称镜像真机通过）。
-> **V1.4.1** 为 GUI 最小改动（测试构建，尚未发布 tag/Release）：窗口新增数据根目录输入框与
-> 「选择…」「新建…」入口，开始/恢复上次均传 `--data-dir`；CLI 对 `scan/check/bind` 增加源盘
-> 数据目录护栏（位于源盘时在任何写入前退出 2）；新增 10 项测试，全量 **360 项通过**；
-> **真机实测结果待用户实测后回填**。
+> V1.4.0 发布时镜像未完成；随后 V1.4.1 已完成 H: 全量温柔抢救镜像真机，见下）。
+> **V1.4.1** 为 GUI 最小改动（2026-12-17 发布）：窗口新增数据根目录输入框与「选择…」「新建…」入口，
+> 开始/恢复上次均传 `--data-dir`；CLI 对 `scan/check/bind` 增加源盘数据目录护栏（位于源盘时在任何
+> 写入前退出 2）；新增 10 项测试，全量 **360 项通过**；**H: 全量温柔抢救镜像真机完成**（见零补六节；
+> `verify` 未执行，不宣称镜像完整性校验通过）。
 > 发布标签流程见 `docs/RELEASE_WORKFLOW.md`；旧 tag 不改写。
 
 ## 一、状态总览
@@ -79,13 +79,13 @@
 | **V1.4.0**：可携带数据根目录（PathResolver / 统一布局 / 只读早退 2 / 旧库仅提示） | ✅ 完成（task 1 独立提交） |
 | **V1.4.0**：CLI 结构最小拆分（parser/dispatch/commands/wizard/support + façade 共享状态） | ✅ 完成（task 2 独立提交） |
 | **V1.4.0 真机复测**：H: 标准/快速体检完成，V1.3.3 check 修复真机复测通过；`--data-dir` 新建目录正常 | ✅ 完成（2026-12-17；镜像未跑完） |
-| **V1.4.1**：GUI 数据根目录选择/新建 + CLI 源盘护栏 | 🧪 测试构建（待 H: 真机实测回填，暂不发布） |
+| **V1.4.1**：GUI 数据根目录选择/新建 + CLI 源盘护栏 + H: 全量温柔抢救镜像真机完成 | ✅ 完成（已发布 `v1.4.1`） |
 | 自动化测试 | ✅ **360 项通过**（350 + V1.4.1 新增 10） |
-| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4` 按 `docs/RELEASE_WORKFLOW.md` 推送；`v1.4.0` 见零补五节 |
+| Gitee 标签推送 | ✅ 旧 tag 只读；`v1.3.4`、`v1.4.0`、`v1.4.1` 按 `docs/RELEASE_WORKFLOW.md` 推送（见零补六节） |
 | Gitee Release 附件 / GitHub Release | ⏳ 待用户执行（命令与脚本见第七节） |
 | SignPath OSS 签名 | ⏳ 审核中 |
 
-## 零补六、V1.4.1：GUI 数据根目录选择/新建 + 源盘护栏（测试构建，待真机实测回填）
+## 零补六、V1.4.1：GUI 数据根目录选择/新建 + 源盘护栏 + H: 全量温柔抢救真机完成（2026-12-17）
 
 ### 1. 定位与改动
 
@@ -107,19 +107,42 @@
   `--data-dir` 注入且可被 parser 接受、默认镜像/报告随数据根目录、`validate_data_dir`
   拒绝空/文件/源盘且不创建、GUI「新建…」自动创建并更新输入框、`_start` 传 `--data-dir`、
   源盘数据目录提前拒绝、CLI 源盘护栏在可写探针前退出 2。全量 **360 项通过**。
-- **状态**：仅测试构建；**尚未创建 tag、未发布 Release**。待用户用 `1.4.1` 真机实测后回填文档再发布。
+- **状态**：已用 `1.4.1` 测试构建完成真机实测并回填；已发布 `v1.4.1`。
 
-### 2. 构建与实测（待回填）
+### 2. V1.4.1 真机实测记录（2026-12-17）
 
-- 测试构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`；日志 `tests\.tmp\build_v141.log`）；
+- **数据根目录（GUI 新建）**：用户在 V1.4.1 GUI 点击「新建…」创建
+  `D:\ResilientDisk Releases\resilientdisk-V1.4.1-win64\28G`；程序在该目录下生成
+  `resilientdisk.db`、`scans\1\plan.jsonl`、`ResilientDisk_Images\`、`ResilientDisk_Reports\`、`logs\`。
+- **实测模式**：H:（TECLAST USB3.0，NTFS，31,004,295,168 B / 28.9 GB）**全量温柔抢救模式**
+  （按 GUI 温柔抢救预设：512K / timeout 3s / retries 0 / slow 1500ms / gentle / cooldown 1.5s /
+  rescan / inline-surgical / final-surgical / make-image；数据根目录 `28G`）。
+- **结果**：`status=done`、退出 0、`image_written_bytes=31,004,295,168`（镜像文件
+  `ResilientDisk_Images\rescue_20261217_202058.img` 实际大小 31,004,295,168 B）；耗时 **427.19 s**；
+  `scanned_bytes=31,002,464,256`、`healthy_bytes=31,002,464,256`、慢块 0；
+  `bad_bytes=1,830,912`、最终已验证坏块 `verified_bad_bytes=1,474,560`、`escaped_bytes=0`；
+  inline surgical 15 次、找回 **6,295,552 B**；final 4K 13 个 job 全部完成、找回 **356,352 B**；
+  深度找回合计 **6,651,904 B**（6.34 MB）；最终报告 bad_blocks 93 / clusters 12 / files 20 / affected 0。
+- **掉盘与恢复**：20:24:56 发生 1 次设备掉线（`health_offline=1`；健康检查 online 26 / offline 1），
+  自动软复位尝试 1 次失败（`auto_reset_success=0`、`auto_reset_circuit_broken=1`，
+  pnputil 返回成功但轮询 ACCESS_DENIED/盘符消失）；用户人工拔插后，20:28:49:912 从断点
+  LBA 17006480 / offset 8,707,317,760 恢复，随后继续扫描并完成 final 4K。
+- **报告**：`ResilientDisk_Reports\scan_20261217_202139\scan-1-report.md` / `.json` / `.html` 及 CSV
+  （`tool.version=1.4.1`）；日志 `logs\resilientdisk_20261217_202139.log`。
+- **边界**：H: 全程只读，未做任何写入/新建目录测试；**未执行 `verify`**（`verify_json` 为空），
+  因此**不宣称镜像完整性校验通过**。`--data-dir`/GUI「新建…」的新目录验证在 D: 的 `28G` 完成。
+
+### 3. 构建与测试（V1.4.1）
+
+- 构建：`build_exe.bat --skip-smoke`（onedir + `--noupx` + `version_info.txt`；日志 `tests\.tmp\build_v141.log`）；
 
 | 项目 | 结果 |
 |---|---|
 | exe | `dist\resilientdisk\resilientdisk.exe`，**2,355,134 字节**，`FileVersion/ProductVersion=1.4.1.0` |
 | exe SHA256 | `F6922B0C56D75E4E9E54CE4E7E5D612FDCCC11DF6CB3CEB2068203237463DDD6` |
 | onedir 目录 | `dist\resilientdisk\`，**27,869,465 字节**，**953 个文件** |
-| 测试构建包 | `dist\resilientdisk-V1.4.1-win64.zip`，**12,031,701 字节**，**954 条目 = 953 文件 + 1 目录** |
-| 测试构建包 SHA256 | `7524B2757B84B1EA230E17BFE9370A4C173FE0801428D1B81F8EC3AA8E1AEAC8` |
+| 发布包 | `dist\resilientdisk-V1.4.1-win64.zip`，**12,031,701 字节**，**954 条目 = 953 文件 + 1 目录** |
+| 发布包 SHA256 | `7524B2757B84B1EA230E17BFE9370A4C173FE0801428D1B81F8EC3AA8E1AEAC8` |
 
 - 冻结版冒烟（`tests\.tmp\frozen_v141_smoke.log`，**21 项 PASS**）：`--version` → `ResilientDisk 1.4.1`；
   `--help`/只读 `--data-dir` 下 `--version/--help` 不写；`scan --plan-only` 关键行且不建 DB；
@@ -127,8 +150,9 @@
   `scan --make-image` 写镜像到根目录；只读根目录退出 2 提示 `--data-dir`；
   **CLI 源盘数据目录护栏（`scan --volume R --data-dir R:\...`）在写入前退出 2**；
   zip 解压 953 文件、exe SHA 一致、`--version` 0。
-- 真机实测：**待用户用 1.4.1 测试构建执行并回填**（H: GUI 选择/新建数据目录、镜像/续传/恢复上次、
-  只读目录提示等）；回填后再创建 tag/发布 Release。
+- 发布：提交 `c85a2e7`（V1.4.1 测试构建）已包含 GUI/护栏/测试；文档回填后创建 annotated tag `v1.4.1`、
+  推送 `master` 与 `refs/tags/v1.4.1`（具体发布提交见 `git log` / `docs/RELEASE_WORKFLOW.md`），旧 tag 不动；
+  Release 附件仍由用户上传/确认。
 
 ---
 

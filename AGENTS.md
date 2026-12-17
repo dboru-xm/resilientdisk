@@ -6,7 +6,7 @@
 U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复位、文件级跳过标注，
 并在有限时间内基于文件系统元数据做坏块→文件归属分析。
 
-当前版本 **V1.4.0**。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
+当前版本 **V1.4.1**（测试构建待真机实测回填）。旧项目 `DiskScope/` 是历史代码，**不要在新项目里引用或回改**。
 
 ## 硬规则
 
@@ -22,7 +22,7 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
 - **精确 vs 推断必须分开**：坏块/文件区间来自实际读取与当前元数据；
   删除残留、覆盖次数、时间线属于未实现的后续阶段，不能伪装成结论。
 - 数据与报告只存本地，不联网、不常驻、不开机自启。
-- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **350** 项）。
+- 测试：`cd ResilientDisk; python -m unittest discover -s tests -t tests -v`（当前 **360** 项）。
 - **SQLite 行是 `sqlite3.Row`，只有 `row["key"]` 下标，没有 `.get()`**；
   需要 `.get()` 语义时必须用 `store.row_dict()` / `store.row_get()`。
 - 改动后同步 `PROGRESS.md`；发布前跑全量测试并重新构建 onedir。
@@ -49,6 +49,8 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
   V1.4.0 新增 `paths.PathResolver`（统一可携带数据根目录）；`cli.py` 拆为兼容 façade +
   `cli_parser.py`（argparse）/`cli_dispatch.py`（17 命令 `DISPATCH`）/`cli_commands.py`/
   `cli_wizard.py`/`cli_support.py`（共享 helper 与可变状态）。
+  V1.4.1 在 GUI 新增数据根目录输入框/「选择…」/「新建…」入口（仍通过 `--data-dir` 调 CLI），
+  并在 CLI 入口对 `scan/check/bind` 检查数据根目录不能位于待操作源盘上（在 `ensure_writable` 之前退出 2）。
 - 数据目录（V1.4.0 起）：`<data_root>` 统一放 `resilientdisk.db`、`scans/<id>/plan.jsonl`、
   `ResilientDisk_Reports/`、`ResilientDisk_Images/`、`logs/`；优先级
   `--data-dir` > `RESILIENTDISK_DATA` > 默认（冻结 exe 同目录 / 源码运行 CWD）。
@@ -154,6 +156,13 @@ U 盘 / SD 卡 / 录音笔 / 移动硬盘做健康扫描、掉盘续传、软复
     DB schema、报告 JSON 字段、GUI 交互布局、CLI 默认配置值/校验文案。golden
     `effective_config_v134.json` 逐字段不变（0 mismatch，文件未改）；新增
     `test_v140_paths.py` 14 项 + `test_v140_cli_split.py` 8 项，全量 **350** 项通过。DEVLOG 3.21。
+18. V1.4.1（测试构建，待用户真机实测后回填文档再发布）：GUI 新增「数据目录」输入框与「选择…」「新建…」
+    按钮（系统目录对话框可新建文件夹；「新建…」输入不存在的路径后自动创建并检查可写）；`job_argv_for`
+    新增可选 `data_dir`（旧调用形状不变），开始/恢复上次均传 `--data-dir`，「恢复上次」读取所选目录的 DB；
+    默认镜像/报告路径随所选数据目录变化；`validate_data_dir` 拒绝空/文件/源盘目录且不创建目录。
+    CLI `main()` 对 `scan/check/bind` 增加源盘数据目录护栏：`--data-dir` 在待操作源盘上时在任何写入前
+    退出 2。新增 `tests/test_v141_gui_data_dir.py` **10 项**，全量 **360** 项通过；不改 scan/check 逻辑、
+    DB schema、报告 JSON 字段、CLI 默认配置值/校验文案。实测结果待回填；暂不发布 tag/Release。
 
 ## 统计口径
 
@@ -194,7 +203,7 @@ python -m resilientdisk scan --volume G --gentle --make-image D:\rescue\G.img --
 python -m resilientdisk verify 1
 python -m resilientdisk resume --latest   # 续传最近未完成（或 resume 无参交互选择）
 python -m unittest discover -s tests -t tests -v
-.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.4.0 含 tkinter）
+.\build_exe.bat                          # onedir + --noupx + version_info.txt（V1.4.1 含 tkinter）
 ```
 
 ## 已知问题

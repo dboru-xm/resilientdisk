@@ -82,6 +82,19 @@ from .cli_dispatch import DISPATCH, READ_ONLY_COMMANDS
 # --------------------------------------------------------------------------
 # 入口（原 cli.main 机械迁移；新增数据根目录尽早检查，其余行为不变）
 # --------------------------------------------------------------------------
+def _source_volume_letter_for_command(command, args) -> str:
+    """V1.4.1：返回 scan/check/bind 直接操作的卷盘符（无则空串）。"""
+    if command not in ("scan", "check", "bind"):
+        return ""
+    volume = getattr(args, "volume", None)
+    if not volume:
+        return ""
+    try:
+        return usbreset.volume_letter(str(volume))
+    except Exception:
+        return ""
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -101,6 +114,21 @@ def main(argv=None) -> int:
     # --version / --help 由 argparse 在 parse_args 内直接退出（不走到这里），
     # 因此它们不写文件、也不要求数据根目录可写。
     if command not in READ_ONLY_COMMANDS:
+        # V1.4.1 安全护栏：数据根目录若位于待操作源盘上，必须在创建任何目录/写日志前拒绝，
+        # 绝不能因为 --data-dir 指向源盘而把 DB/报告/日志写回源卷。
+        source_letter = _source_volume_letter_for_command(command, args)
+        root_drive = paths.root.drive.rstrip("\\/:").upper()
+        if (
+            source_letter
+            and root_drive
+            and root_drive == source_letter.rstrip("\\/:").upper()
+        ):
+            print(
+                f"错误: 数据根目录 {paths.root} 不能位于待操作的源盘 {source_letter}: 上；"
+                f"请用 --data-dir 指定其他磁盘上的可写目录。",
+                file=sys.stderr,
+            )
+            return 2
         try:
             paths.ensure_writable()
         except DataRootError as exc:

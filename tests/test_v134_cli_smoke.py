@@ -52,7 +52,7 @@ class TestCliBehaviorSmoke(unittest.TestCase):
         code, stdout, stderr = self._run_exit(["--version"])
         self.assertEqual(code, 0)
         self.assertEqual((stdout + stderr).strip(), f"ResilientDisk {__version__}")
-        self.assertEqual(__version__, "1.4.0")
+        self.assertEqual(__version__, "1.4.1")
 
     def test_check_scan_resume_surgical_verify_help_exit_zero(self):
         for command in ("check", "scan", "resume", "surgical", "verify"):
@@ -159,7 +159,7 @@ class TestCliBehaviorSmoke(unittest.TestCase):
         payload = json.loads((out_dir / "check-1-report.json").read_text(encoding="utf-8"))
         self.assertEqual(payload["report_type"], "check")
         self.assertEqual(payload["tool"]["name"], "ResilientDisk")
-        self.assertEqual(payload["tool"]["version"], "1.4.0")
+        self.assertEqual(payload["tool"]["version"], "1.4.1")
         self.assertEqual(payload["scan"]["id"], 1)
         self.assertEqual(payload["scan"]["status"], "done")
         self.assertIs(payload["complete"], True)

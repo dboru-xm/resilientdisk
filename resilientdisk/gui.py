@@ -22,7 +22,7 @@ from .presets import (
     ModePreset,
 )
 from .util import human_size
-from .paths import PathResolver
+from .paths import DataRootError, PathResolver
 
 # 仅 run_gui() 填充；给类型检查与阅读用（运行时可为 None）。
 tk = None
@@ -34,24 +34,36 @@ class TkUnavailableError(RuntimeError):
     """tkinter 缺失或 Tk 初始化失败，CLI 应回退到文本向导。"""
 
 
-def default_image_path(timestamp: str | None = None) -> str:
+def default_image_path(
+    timestamp: str | None = None,
+    data_root: str | Path | None = None,
+) -> str:
     """GUI 镜像路径默认值：``<data_root>/ResilientDisk_Images/rescue_<时间戳>.img``。
 
     V1.4.0 起与 CLI 共用 ``PathResolver``（冻结版根目录 = exe 同目录；
     源码运行 = CWD；``RESILIENTDISK_DATA`` 可覆盖），不再固定相对 CWD。
     """
     stamp = timestamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    return str(PathResolver.from_environment().default_image_path(stamp))
+    if data_root is None:
+        resolver = PathResolver.from_environment()
+    else:
+        resolver = PathResolver.resolve(data_dir=str(data_root))
+    return str(resolver.default_image_path(stamp))
 
 
 def default_report_dir(
     scan_id: int | None = None,
     prefix: str = "scan",
     timestamp: str | None = None,
+    data_root: str | Path | None = None,
 ) -> str:
     """GUI 任务完成后的默认报告目录（由 CLI 的同一 ``PathResolver`` 生成）。"""
     stamp = timestamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    return str(PathResolver.from_environment().new_report_dir(scan_id, prefix, stamp))
+    if data_root is None:
+        resolver = PathResolver.from_environment()
+    else:
+        resolver = PathResolver.resolve(data_dir=str(data_root))
+    return str(resolver.new_report_dir(scan_id, prefix, stamp))
 
 
 def effective_create_image(preset: ModePreset, requested: bool) -> bool:
@@ -75,6 +87,30 @@ def validate_image_path(image_path: str, source_letter: str | None = None) -> st
     return text
 
 
+def validate_data_dir(data_dir: str | Path | None, source_letter: str | None = None) -> str:
+    """校验 GUI 选择的数据根目录（纯校验，不创建/不写任何目录）。
+
+    数据目录不能位于待检查/抢救的源盘上；否则后续 DB/报告/日志/镜像都可能写回源盘。
+    """
+    text = str(data_dir or "").strip()
+    if not text:
+        raise ValueError("请填写数据目录（DB/计划/报告/镜像/日志将统一保存到该目录）。")
+    path = Path(text).expanduser()
+    try:
+        if path.exists() and not path.is_dir():
+            raise ValueError(f"数据目录路径已存在但不是文件夹：{path}")
+    except OSError:
+        pass
+    source = str(source_letter or "").strip().rstrip("\\/:")
+    if source and len(source) == 1 and source.isalpha():
+        source_drive = f"{source.upper()}:"
+        if path.resolve().drive.upper() == source_drive:
+            raise ValueError(
+                f"数据目录不能位于正在检查/抢救的源盘 {source_drive} 上，请选择其他磁盘上的文件夹。"
+            )
+    return text
+
+
 def job_argv_for(
     preset: ModePreset,
     volume: str,
@@ -83,6 +119,7 @@ def job_argv_for(
     *,
     yes: bool = True,
     no_open: bool = True,
+    data_dir: str | Path | None = None,
 ) -> list[str]:
     """把“模式 + 是否镜像 + 路径”映射为真正执行的 CLI 参数（逻辑层）。"""
     target = str(volume or "").strip()
@@ -100,6 +137,7 @@ def job_argv_for(
         path_text = validate_image_path(str(image_path or ""), letter)
     else:
         path_text = None
+    data_text = validate_data_dir(data_dir, letter) if data_dir not in (None, "") else None
 
     if preset.is_check:
         args = ["check", f"{letter}:"]
@@ -116,6 +154,8 @@ def job_argv_for(
         args.extend(preset.extra_scan_args)
         if wants_image:
             args.extend(["--make-image", path_text])
+    if data_text is not None:
+        args.extend(["--data-dir", data_text])
     if yes:
         args.append("--yes")
     if no_open:
@@ -184,8 +224,8 @@ class _WizardApp:
         self._advanced_visible = False
 
         root.title("ResilientDisk 向导")
-        root.geometry("760x520")
-        root.minsize(680, 480)
+        root.geometry("780x560")
+        root.minsize(700, 520)
         root.protocol("WM_DELETE_WINDOW", self._exit)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
@@ -215,18 +255,34 @@ class _WizardApp:
         form.grid(row=1, column=0, sticky="nsew", padx=16, pady=6)
         form.columnconfigure(1, weight=1)
 
-        ttk.Label(form, text="目标卷：").grid(row=0, column=0, sticky="w", pady=7)
+        ttk.Label(form, text="数据目录：").grid(row=0, column=0, sticky="w", pady=7)
+        self.data_root_var = tk.StringVar(value=str(PathResolver.from_environment().root))
+        data_row = ttk.Frame(form)
+        data_row.grid(row=0, column=1, sticky="ew", pady=7)
+        data_row.columnconfigure(0, weight=1)
+        self.data_entry = ttk.Entry(data_row, textvariable=self.data_root_var)
+        self.data_entry.grid(row=0, column=0, sticky="ew")
+        self.choose_data_button = ttk.Button(
+            data_row, text="选择…", width=8, command=self._choose_data_dir
+        )
+        self.choose_data_button.grid(row=0, column=1, padx=(6, 0))
+        self.new_data_button = ttk.Button(
+            data_row, text="新建…", width=8, command=self._new_data_dir
+        )
+        self.new_data_button.grid(row=0, column=2, padx=(6, 0))
+
+        ttk.Label(form, text="目标卷：").grid(row=1, column=0, sticky="w", pady=7)
         self.volume_combo = ttk.Combobox(
             form, state="readonly", values=[_volume_display(v) for v in volumes]
         )
-        self.volume_combo.grid(row=0, column=1, sticky="ew", pady=7)
+        self.volume_combo.grid(row=1, column=1, sticky="ew", pady=7)
         if volumes:
             self.volume_combo.current(0)
 
-        ttk.Label(form, text="模式：").grid(row=1, column=0, sticky="nw", pady=7)
+        ttk.Label(form, text="模式：").grid(row=2, column=0, sticky="nw", pady=7)
         self.mode_var = tk.StringVar(value=self.preset.label)
         mode_frame = ttk.Frame(form)
-        mode_frame.grid(row=1, column=1, sticky="w", pady=2)
+        mode_frame.grid(row=2, column=1, sticky="w", pady=2)
         for index, preset in enumerate(MODE_PRESETS):
             ttk.Radiobutton(
                 mode_frame,
@@ -243,16 +299,20 @@ class _WizardApp:
             variable=self.image_var,
             command=self._on_image_toggle,
         )
-        self.image_check.grid(row=2, column=1, sticky="w", pady=(12, 2))
+        self.image_check.grid(row=3, column=1, sticky="w", pady=(12, 2))
 
-        ttk.Label(form, text="镜像路径：").grid(row=3, column=0, sticky="w", pady=7)
-        self.image_path_var = tk.StringVar(value=default_image_path())
+        self._image_stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self._auto_image_path = default_image_path(
+            self._image_stamp, data_root=self.data_root_var.get()
+        )
+        ttk.Label(form, text="镜像路径：").grid(row=4, column=0, sticky="w", pady=7)
+        self.image_path_var = tk.StringVar(value=self._auto_image_path)
         self.image_entry = ttk.Entry(form, textvariable=self.image_path_var)
-        self.image_entry.grid(row=3, column=1, sticky="ew", pady=7)
+        self.image_entry.grid(row=4, column=1, sticky="ew", pady=7)
 
         self.hint_var = tk.StringVar(value="")
         hint = ttk.Label(form, textvariable=self.hint_var, foreground="#555555")
-        hint.grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        hint.grid(row=5, column=0, columnspan=2, sticky="w", pady=(2, 4))
 
         # 高级参数折叠面板（grid_remove 初始隐藏）。
         self.advanced_frame = ttk.LabelFrame(root, text="高级参数（当前模式预设）")
@@ -285,6 +345,7 @@ class _WizardApp:
         self.advanced_button.pack(side="left", padx=8)
         ttk.Button(buttons, text="退出", command=self._exit).pack(side="right")
 
+        self.data_root_var.trace_add("write", self._on_data_dir_changed)
         self._update_advanced_summary()
         self._on_mode_change()
         if self._load_error or not volumes:
@@ -320,6 +381,94 @@ class _WizardApp:
         else:
             self.image_entry.configure(state="disabled")
 
+    def _source_letter(self) -> str:
+        volume = self._selected_volume()
+        if not volume:
+            return ""
+        return str(volume.get("letter") or "")
+
+    def _on_data_dir_changed(self, *_args):
+        """目录输入变化时同步默认镜像路径（仅当镜像路径仍是自动默认值时）。"""
+        if not hasattr(self, "image_path_var"):
+            return
+        root_text = self.data_root_var.get().strip()
+        try:
+            new_default = default_image_path(
+                self._image_stamp, data_root=root_text or None
+            )
+        except Exception:
+            return
+        if self.image_path_var.get() == self._auto_image_path:
+            self.image_path_var.set(new_default)
+        self._auto_image_path = new_default
+        self._update_advanced_summary()
+
+    def _choose_data_dir(self):
+        """选择已有数据根目录（系统目录对话框自带“新建文件夹”）。"""
+        from tkinter import filedialog
+
+        current_text = self.data_root_var.get().strip()
+        current = Path(current_text).expanduser() if current_text else None
+        if current is not None and current.is_dir():
+            initial = current
+        elif current is not None and str(current.parent) not in ("", "."):
+            initial = current.parent
+        else:
+            initial = PathResolver.from_environment().root
+        try:
+            chosen = filedialog.askdirectory(
+                parent=self.root,
+                initialdir=str(initial),
+                mustexist=True,
+                title="选择数据根目录（可在对话框中新建文件夹）",
+            )
+        except Exception as exc:
+            messagebox.showerror("无法选择数据目录", str(exc), parent=self.root)
+            return
+        if not chosen:
+            return
+        try:
+            chosen = validate_data_dir(chosen, self._source_letter())
+        except ValueError as exc:
+            messagebox.showwarning("数据目录不可用", str(exc), parent=self.root)
+            return
+        self.data_root_var.set(str(Path(chosen).expanduser()))
+
+    def _new_data_dir(self):
+        """弹出输入框新建数据根目录（目录不存在时自动创建并做可写检查）。"""
+        from tkinter import simpledialog
+
+        current_text = self.data_root_var.get().strip()
+        current = (
+            Path(current_text).expanduser()
+            if current_text
+            else PathResolver.from_environment().root
+        )
+        if current.exists() and not current.is_dir():
+            current = current.parent
+        if current.is_dir():
+            initial = current / "ResilientDisk_Data"
+        elif str(current.parent) not in ("", "."):
+            initial = current.parent / "ResilientDisk_Data"
+        else:
+            initial = PathResolver.from_environment().root / "ResilientDisk_Data"
+        chosen = simpledialog.askstring(
+            "新建数据目录",
+            "输入要新建的数据目录完整路径\n（不存在会自动创建，父目录必须可写）：",
+            initialvalue=str(initial),
+            parent=self.root,
+        )
+        if not chosen:
+            return
+        try:
+            text = validate_data_dir(chosen, self._source_letter())
+            resolver = PathResolver.resolve(data_dir=text)
+            resolver.ensure_writable()
+        except (ValueError, DataRootError, OSError) as exc:
+            messagebox.showerror("无法新建数据目录", str(exc), parent=self.root)
+            return
+        self.data_root_var.set(str(resolver.root))
+
     def _update_advanced_summary(self):
         preset = self.preset
         target = self._selected_volume()
@@ -327,10 +476,18 @@ class _WizardApp:
         image = self.image_path_var.get() if effective_create_image(preset, self.image_var.get()) else None
         self.advanced_summary_var.set(preset.parameter_summary())
         try:
-            argv = job_argv_for(preset, letter, self.image_var.get(), image, yes=False, no_open=True)
+            argv = job_argv_for(
+                preset,
+                letter,
+                self.image_var.get(),
+                image,
+                yes=False,
+                no_open=True,
+                data_dir=self.data_root_var.get(),
+            )
             self.advanced_cli_var.set("等价 CLI：" + " ".join(argv))
         except ValueError:
-            self.advanced_cli_var.set("等价 CLI：请先填写安全的镜像路径。")
+            self.advanced_cli_var.set("等价 CLI：请先填写安全的数据目录 / 镜像路径。")
 
     def _toggle_advanced(self):
         self._advanced_visible = not self._advanced_visible
@@ -355,6 +512,7 @@ class _WizardApp:
         if volume is None:
             messagebox.showwarning("请选择卷", "请先在下拉框中选择目标卷。", parent=self.root)
             return
+        volume_letter = str(volume.get("letter") or "")
         if not winio.is_admin():
             messagebox.showerror(
                 "需要管理员权限",
@@ -362,10 +520,26 @@ class _WizardApp:
                 parent=self.root,
             )
             return
+        try:
+            data_text = validate_data_dir(self.data_root_var.get(), volume_letter)
+            paths = PathResolver.resolve(data_dir=data_text).ensure_writable()
+        except ValueError as exc:
+            messagebox.showwarning("数据目录无效", str(exc), parent=self.root)
+            return
+        except (DataRootError, OSError) as exc:
+            messagebox.showerror("数据目录不可写", str(exc), parent=self.root)
+            return
+        self.data_root_var.set(str(paths.root))
         preset = self.preset
         checked = effective_create_image(preset, self.image_var.get())
         try:
-            argv = job_argv_for(preset, str(volume.get("letter") or ""), checked, self.image_path_var.get())
+            argv = job_argv_for(
+                preset,
+                volume_letter,
+                checked,
+                self.image_path_var.get(),
+                data_dir=str(paths.root),
+            )
         except ValueError as exc:
             messagebox.showwarning("参数不完整", str(exc), parent=self.root)
             return
@@ -375,17 +549,42 @@ class _WizardApp:
         if self._busy:
             return
         try:
+            data_text = validate_data_dir(self.data_root_var.get(), self._source_letter())
+            paths = PathResolver.resolve(data_dir=data_text).ensure_writable()
+        except ValueError as exc:
+            messagebox.showwarning("数据目录无效", str(exc), parent=self.root)
+            return
+        except (DataRootError, OSError) as exc:
+            messagebox.showerror("数据目录不可写", str(exc), parent=self.root)
+            return
+        self.data_root_var.set(str(paths.root))
+        try:
             from .store import Store
         except Exception as exc:  # pragma: no cover
             messagebox.showerror("无法恢复", str(exc), parent=self.root)
             return
         store = None
         try:
-            store = Store()
+            store = Store(paths.db_path)
             row = store.latest_unfinished_scan()
             if row is None:
                 messagebox.showinfo("恢复上次", "没有未完成的扫描，无需续传。", parent=self.root)
                 return
+            if row["target_kind"] == "volume":
+                from .reset import volume_letter
+
+                target_letter = volume_letter(str(row["target"] or ""))
+                if target_letter and (
+                    paths.root.drive.rstrip("\\/:").upper()
+                    == target_letter.rstrip("\\/:").upper()
+                ):
+                    messagebox.showerror(
+                        "数据目录位于源盘",
+                        f"数据目录 {paths.root} 位于待恢复扫描的源盘 {target_letter}: 上；"
+                        "请改用其他磁盘上的数据目录。",
+                        parent=self.root,
+                    )
+                    return
             scan_id = int(row["id"])
         except Exception as exc:
             messagebox.showerror("无法恢复", f"读取扫描数据库失败：{exc}", parent=self.root)
@@ -393,7 +592,10 @@ class _WizardApp:
         finally:
             if store is not None:
                 store.close()
-        self._start_job(["resume", "--latest", "--no-open"], f"恢复上次扫描 #{scan_id}")
+        self._start_job(
+            ["resume", "--latest", "--no-open", "--data-dir", str(paths.root)],
+            f"恢复上次扫描 #{scan_id}",
+        )
 
     def _start_job(self, argv: list[str], title: str):
         self._busy = True
@@ -520,6 +722,7 @@ __all__ = [
     "default_report_dir",
     "effective_create_image",
     "validate_image_path",
+    "validate_data_dir",
     "job_argv_for",
     "run_gui",
 ]

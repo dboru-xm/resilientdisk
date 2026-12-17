@@ -1,8 +1,8 @@
 # ResilientDisk
 
 **Read-only gentle imaging for small, dying removable drives on Windows.**  
-当前版本：**V1.4.0**（MINOR，向后兼容：CLI 结构最小拆分 + 可携带数据根目录；
-默认数据统一落到可指定的 `<data_root>`，旧命令/参数/DB/报告兼容）
+当前版本：**V1.4.1**（测试构建：GUI 新增数据根目录选择/新建入口与源盘只读护栏；
+CLI/扫描逻辑不变，V1.4.0 可携带数据根目录与 CLI 结构拆分保持兼容）
 
 ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”工具，专为**小容量移动存储设备**
 设计：TF / microSD 卡、U 盘、录音笔、行车记录设备、运动相机 / 随身记录设备、老式 MP3 / 相机卡。
@@ -41,6 +41,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 - [Troubleshooting（故障排查）](#troubleshooting故障排查)
 - [支持的文件系统](#支持的文件系统)
 - [边界与忠告](#边界与忠告)
+- [V1.4.1 变更](#v141-变更)
 - [V1.4.0 变更](#v140-变更)
 - [V1.3.4 变更](#v134-变更)
 - [V1.3.3 变更](#v133-变更)
@@ -123,7 +124,7 @@ ResilientDisk 是一个**只读**的“体检 + 温柔抢救 + 全量镜像”�
 
 ### 方式一：exe（无需 Python）
 
-1. 从 Releases 下载 `resilientdisk-V1.4.0-win64.zip`，解压到**非源盘可写**目录
+1. 从 Releases 下载 `resilientdisk-V1.4.1-win64.zip`，解压到**非源盘可写**目录
    （zip 内 `fix_drive_letter.bat` 与 `resilientdisk.exe` 同级，用于幽灵盘符一键修复）。
 2. 右键 `resilientdisk.exe` → **以管理员身份运行**（读取卷/物理磁盘需要提升权限）。
 3. 无参数运行默认进入 **Tkinter GUI 向导**：先在设备下拉框选卷，再选 5 档模式之一；
@@ -188,18 +189,21 @@ python -m resilientdisk cluster 1 --gap 1M
 
 运行 `resilientdisk`（无参数）或双击 `resilientdisk.exe` 默认打开**朴素的 Tkinter GUI 向导**：
 
-1. **设备下拉框**：列出系统当前所有有容量的卷，显示盘符、文件系统、容量与标签；
-2. **模式单选**：快速体检 / 标准体检 / 保守扫描 / 温柔抢救 / 极慢抢救（4K 起步）；
-3. **“同时创建磁盘镜像”复选框**：
+1. **数据目录（V1.4.1）**：显示当前 `<data_root>`（默认冻结版 exe 同目录 / 源码运行 CWD /
+   `RESILIENTDISK_DATA`），也可直接编辑；「选择…」打开系统目录对话框（可在对话框里新建文件夹），
+   「新建…」输入完整路径后自动创建并检查可写。数据目录不能位于所选源盘上；DB/计划/报告/镜像/日志
+   统一写到该目录，并通过 `--data-dir` 传给开始/恢复任务；
+2. **设备下拉框**：列出系统当前所有有容量的卷，显示盘符、文件系统、容量与标签；
+3. **模式单选**：快速体检 / 标准体检 / 保守扫描 / 温柔抢救 / 极慢抢救（4K 起步）；
+4. **“同时创建磁盘镜像”复选框**：
    - 两个体检模式：默认不勾，可手动勾选；
    - 保守扫描：默认不勾，可选；
    - 两个抢救模式：默认勾选且**不可取消**（否则就失去抢救保留原始字节的意义）；
-4. **镜像路径输入框**：勾选后可用；默认
-   `<data_root>\ResilientDisk_Images\rescue_<时间戳>.img`（与 CLI 共用 `PathResolver`：
-   冻结版根目录 = exe 同目录，源码运行 = CWD；`RESILIENTDISK_DATA` 可覆盖；拒绝保存到源盘）；
-5. **底部按钮**：开始 / 恢复上次 / 高级参数（折叠面板）/ 退出；
+5. **镜像路径输入框**：勾选后可用；默认随所选数据目录变化为
+   `<data_root>\ResilientDisk_Images\rescue_<时间戳>.img`（与 CLI 共用 `PathResolver`；拒绝保存到源盘）；
+6. **底部按钮**：开始 / 恢复上次 / 高级参数（折叠面板）/ 退出；
    “高级参数”显示当前模式对应参数与等价 CLI 命令，完整调参仍走 CLI；
-6. 点“开始”显示简易进度窗口（运行指示，不联机更新、不常驻）；完成后**自动打开报告目录**。
+7. 点“开始”显示简易进度窗口（运行指示，不联机更新、不常驻）；完成后**自动打开报告目录**。
    “恢复上次”等价于 `resume --latest`。
 
 - GUI 与 CLI 共用同一份模式预设（`resilientdisk/presets.py`），GUI 最终只是拼出并调用原 CLI 参数，
@@ -712,6 +716,23 @@ mountvol /R
 
 ---
 
+## V1.4.1 变更
+
+- **定位：GUI 最小改动（测试构建）**：只新增「数据根目录」选择/新建入口及源盘只读护栏；
+  不改 `scan.py` 状态机、`check.py` 结论口径、DB schema、报告 JSON 字段、CLI 默认配置值/校验文案。
+- **GUI 数据目录**：窗口新增数据目录输入框及「选择…」「新建…」按钮；「选择…」使用系统目录对话框
+  （可在其中新建文件夹），「新建…」输入不存在的目录路径后由 `PathResolver.ensure_writable()` 自动创建
+  根目录及 `logs/`、`ResilientDisk_Reports/`、`ResilientDisk_Images/`、`scans/` 并检查可写；
+  不可写/位于所选源盘时拒绝并提示。开始/恢复上次都通过 `--data-dir` 使用所选目录，恢复上次读取该目录的 DB。
+  GUI 默认镜像/报告路径随所选数据目录变化（与 CLI 共用 `PathResolver`）。
+- **安全护栏**：CLI `main()` 对 `scan/check/bind` 的卷目标在 `ensure_writable()` 之前检查：
+  若 `--data-dir` 根目录位于待操作源盘上，直接退出 2 并提示改用其他磁盘的 `--data-dir`，
+  不会把 DB/日志/报告/镜像写回源卷（避免 `--data-dir H:\...` 误写 H:）。
+- **测试**：新增 `tests/test_v141_gui_data_dir.py` **10 项**（`job_argv_for` 新增 `data_dir` 与旧形状兼容、
+  默认镜像/报告随根目录、`validate_data_dir` 拒绝空/文件/源盘且不创建、GUI「新建…」自动创建目录、
+  `_start` 传 `--data-dir`、源盘数据目录提前拒绝、CLI 源盘护栏在可写探针前退出 2）；
+  全量 **360 项通过**。**H: 真机实测结果待用户实测后回填**；本测试构建暂未发布 tag/Release。
+
 ## V1.4.0 变更
 
 - **定位：MINOR，向后兼容，只做两件最小变动**：
@@ -954,7 +975,7 @@ mountvol /R
 ## 开发、测试与构建
 
 ```powershell
-# 全量测试（350 项）
+# 全量测试（360 项）
 python -m unittest discover -s tests -t tests -v
 
 # 构建 Windows onedir 包（输出 dist\resilientdisk\）
@@ -962,8 +983,8 @@ python -m unittest discover -s tests -t tests -v
 
 # 打包发布 zip
 Compress-Archive -Path dist\resilientdisk\* `
-  -DestinationPath dist\resilientdisk-V1.4.0-win64.zip
-Get-FileHash dist\resilientdisk-V1.4.0-win64.zip -Algorithm SHA256
+  -DestinationPath dist\resilientdisk-V1.4.1-win64.zip
+Get-FileHash dist\resilientdisk-V1.4.1-win64.zip -Algorithm SHA256
 ```
 
 - 架构、数据表、底层 API 踩坑记录、软复位原理与历史修复，统一放在

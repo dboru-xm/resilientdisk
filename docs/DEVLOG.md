@@ -2,7 +2,7 @@
 
 > 这是**开发/维护向**文档：架构、数据表、底层 API 踩坑、软复位原理、历史修复与已知限制。
 > 面向用户的安装、上手、最佳实践请看 [`../README.md`](../README.md)。
-> 当前版本：**V1.4.0**（2026-12-17）。
+> 当前版本：**V1.4.1**（测试构建，待真机实测回填后发布；2026-12-17）。
 
 ---
 
@@ -42,6 +42,7 @@
 | 护栏与最小试点（V1.3.4） | V1.4.0 工程易用化重构前建立测试护栏 | ✅ effective config golden（5 档 × 26 场景）、CLI 冒烟、check 复验；`config_merge.resolve_effective_config` 字段级合并纯函数，CLI 行为不变 |
 | 可携带数据根目录（V1.4.0） | DB/计划/报告/镜像/日志统一，可指定根目录，只读尽早失败 | ✅ `paths.PathResolver` / `--data-dir` / `--db` / `--output-dir` / `RESILIENTDISK_LOG_DIR`；默认冻结 exe 同目录、源码 CWD；只读根目录退出 2 提示 `--data-dir`；旧 AppData DB 仅提示不迁移 |
 | CLI 结构最小拆分（V1.4.0） | façade 兼容旧名字与共享状态，零行为变化 | ✅ `cli_parser/cli_dispatch/cli_commands/cli_wizard/cli_support` + `cli.py` façade；17 命令注册表；golden 逐字段不变 |
+| GUI 数据根目录（V1.4.1） | 双击 GUI 也能选择/新建数据根目录，避免 `--data-dir` 指向源盘 | 🧪 测试构建：数据目录输入框 +「选择…」「新建…」；开始/恢复上次传 `--data-dir`；CLI `scan/check/bind` 源盘数据目录护栏；10 项新测试；待 H: 真机实测回填 |
 | 阶段二 | 二维文件-块关系视图 | ✅ HTML 中逐文件绘制 Runlist，坏块竖带穿透 |
 | 阶段二 | 坏块空间聚类 | ✅ `resilientdisk cluster`，可调合并间隔 |
 | 阶段二 | 多次扫描对比与趋势 | ✅ 稳定/扩大/缩小/位移/新增/消失，`resilientdisk compare` |
@@ -51,6 +52,14 @@
 
 ### 1.2 版本历史
 
+- **V1.4.1（2026-12-17，测试构建待真机实测回填）**：GUI 新增「数据目录」输入框与「选择…」「新建…」
+  入口（系统目录对话框可新建文件夹；不存在的目录由 `PathResolver.ensure_writable()` 自动创建并检查可写）；
+  开始/恢复上次都传 `--data-dir`，恢复上次读取所选目录的 DB；默认镜像/报告路径随所选数据目录变化；
+  `gui.job_argv_for` 新增可选 `data_dir`（旧调用形状不变）；`validate_data_dir` 纯逻辑校验。
+  CLI `main()` 对 `scan/check/bind` 增加源盘数据目录护栏：`--data-dir` 在待操作源盘上时在任何写入前
+  退出 2。新增 `tests/test_v141_gui_data_dir.py` 10 项，全量 **360** 项通过。不改 `scan.py` 状态机、
+  `check.py` 口径、DB schema、报告 JSON 字段、CLI 默认配置值/校验文案；**尚未创建 tag/发布 Release，
+  实测结果待回填**。DEVLOG 3.22。
 - **V1.4.0（2026-12-17）**：MINOR、向后兼容，只做两件最小变动：① **可携带数据根目录**：
   新增 `resilientdisk/paths.py` 的 `PathResolver`，所有持久数据统一在 `<data_root>/`
   （`resilientdisk.db`、`scans/<id>/plan.jsonl`、`ResilientDisk_Reports/`、
@@ -1088,6 +1097,45 @@ V1.4.0 只做两件最小变动：① 可携带数据根目录（统一 `PathRes
 - **scan #2 = C 盘误选，忽略**：用户 2026-12-17 确认该次为误选 C 盘，不是 V1.4.0 的 bug，不作为
   V1.4.0 问题。H: 温柔抢救/镜像**尚未跑完**，本记录**不宣称镜像真机通过**。
 - **H: 只读边界**：本次未对 H: 做任何写入或新建目录测试；`--data-dir` 新建目录验证在 D: 进行。
+
+---
+
+### 3.22 V1.4.1：GUI 数据根目录选择/新建 + 源盘护栏（测试构建，待真机实测回填）
+
+#### 定位
+
+V1.4.1 是针对用户实测反馈的最小 GUI 改动：V1.4.0 明确未做 GUI 目录选择器，双击 exe 进入 GUI 后
+无法选择/新建数据根目录。本版只改 GUI 数据目录入口与对应的最小安全护栏，**不改** `scan.py`
+健康判定/逃逸/熔断/4K 状态机、`check.py` 结论口径、DB schema、报告 JSON 字段、CLI 默认配置值/校验文案。
+
+#### GUI（`resilientdisk/gui.py`）
+
+- 窗口「数据目录」输入框（默认 `PathResolver.from_environment().root`）+「选择…」「新建…」按钮：
+  - 「选择…」：`tkinter.filedialog.askdirectory(mustexist=True)`（系统对话框自带新建文件夹），
+    对选中目录做 `validate_data_dir`（空、普通文件、位于所选源盘都拒绝）；
+  - 「新建…」：`simpledialog.askstring` 输入不存在目录的完整路径，`PathResolver.resolve(data_dir=...)
+    .ensure_writable()` 自动创建根目录及 `logs/`、`ResilientDisk_Reports/`、`ResilientDisk_Images/`、
+    `scans/` 并执行真实写入探针；不可写/位于源盘错误弹窗且不创建；
+  - 开始 / 恢复上次都把所选目录通过 `--data-dir` 传给 CLI；`_resume_latest` 用
+    `Store(paths.db_path)` 读取所选数据目录的 DB；恢复目标若在源盘上且数据目录同盘也拒绝；
+  - 数据目录变化时，仅当镜像路径仍等于自动默认值时同步为
+    `<新 data_root>\ResilientDisk_Images\rescue_<原时间戳>.img`；手工改过的镜像路径不动；
+  - `job_argv_for(..., data_dir=...)` 新增可选参数；不传时输出与 V1.4.0 完全一致；
+  - `default_image_path`/`default_report_dir` 新增可选 `data_root`；新增纯逻辑 `validate_data_dir`。
+- 新增 `tests/test_v141_gui_data_dir.py` **10 项**（纯逻辑 + 假 app 实例，不创建 Tk 窗口；另用真实 Tk
+  初始化冒烟确认新控件可创建、目录变化会更新镜像路径/高级预览）。
+
+#### 源盘只读护栏（`resilientdisk/cli.py`）
+
+- `main()` 对 `scan/check/bind` 在 `paths.ensure_writable()` **之前**用 `_source_volume_letter_for_command`
+  取卷目标盘符；若 `paths.root.drive` 与源盘相同，打印错误并返回 **2**，不创建目录/DB/日志。
+  这避免 V1.4.0 中 `--data-dir H:\...` 在 `ensure_writable()` 阶段先把目录/日志写到源盘 H: 的风险。
+- H: 保持只读边界：未对 H: 做写入/新建目录测试；`--data-dir` 新建目录验证在 D:。
+
+#### 测试与状态
+
+- 全量：`Ran 360 tests — OK`（350 + 10；日志 `tests\.tmp\full_v141_first.log`）；golden 未改；
+- **测试构建，尚未创建 tag/发布 Release**；待用户用 1.4.1 真机实测后回填实测记录/构建产物再发布。
 
 ---
 

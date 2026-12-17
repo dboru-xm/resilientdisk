@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 import resilientdisk.cli as cli
+from resilientdisk.paths import PathResolver
 from helpers import work_dir
 
 
@@ -69,10 +70,11 @@ class TestWizard(unittest.TestCase):
              mock.patch("builtins.input", return_value="") as keyboard:
             path = cli._ask_image_path()
         keyboard.assert_called_once_with(
-            "请输入镜像保存路径（如 D:\\rescue\\disk.img，直接回车默认存到当前目录）: "
+            "请输入镜像保存路径（如 D:\\rescue\\disk.img，直接回车使用默认数据目录）: "
         )
         self.assertEqual(
-            path, str(Path("ResilientDisk_Images") / "rescue_20261209_120000.img")
+            path,
+            str(PathResolver.from_environment().default_image_path("20261209_120000")),
         )
 
     def test_rescue_path_without_extension_gets_img(self):
@@ -88,7 +90,7 @@ class TestWizard(unittest.TestCase):
         self.assertEqual(keyboard.call_count, 2)
         self.assertEqual(
             keyboard.call_args_list[0].args[0],
-            "请输入镜像保存路径（如 D:\\rescue\\disk.img，直接回车默认存到当前目录）: ",
+            "请输入镜像保存路径（如 D:\\rescue\\disk.img，直接回车使用默认数据目录）: ",
         )
 
     def test_rescue_no_safe_default_when_cwd_and_home_on_source(self):
@@ -165,7 +167,9 @@ class TestWizard(unittest.TestCase):
         self.assertIn("极限温柔抢救模式", stdout)
 
     def test_rescue_mode_default_image_path(self):
-        expected = str(Path("ResilientDisk_Images") / "rescue_20261209_120000.img")
+        expected = str(
+            PathResolver.from_environment().default_image_path("20261209_120000")
+        )
 
         def fake_main(argv):
             if argv[0] == "scan":

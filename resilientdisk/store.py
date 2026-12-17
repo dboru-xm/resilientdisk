@@ -148,15 +148,16 @@ _SURGICAL_FIELDS = {
 
 
 def default_data_dir() -> Path:
-    env = os.environ.get("RESILIENTDISK_DATA")
-    if env:
-        return Path(env).expanduser()
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    return Path(base) / "ResilientDisk"
+    """V1.4.0：默认数据目录来自统一 ``PathResolver``（不再回退 %LOCALAPPDATA%）。"""
+    from .paths import PathResolver
+
+    return PathResolver.from_environment().data_dir
 
 
 def default_db_path() -> Path:
-    return default_data_dir() / "resilientdisk.db"
+    from .paths import PathResolver
+
+    return PathResolver.from_environment().db_path
 
 
 def row_dict(row) -> dict:

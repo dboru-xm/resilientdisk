@@ -21,6 +21,7 @@ from . import remap as drive_remap
 from . import reset as usbreset
 from . import verify as image_verify
 from . import winio
+from .paths import DataRootError, PathResolver
 from .cluster import cluster_blocks
 from .fs import build_file_map, probe
 from .fs.partition import read_partitions
@@ -65,6 +66,8 @@ STATUS_TEXT = {
 _LAST_SCAN_ID: int | None = None
 # V1.3.0：GUI 在 worker 线程执行完成后据此自动打开最终报告目录。
 _LAST_REPORT_DIR: Path | None = None
+# V1.4.0：旧 AppData DB 提示每个进程只打印一次（不自动读取/迁移旧库）。
+_LEGACY_DB_HINT_SHOWN = False
 
 # --------------------------------------------------------------------------
 # V1.0.1 防呆与快速失败
@@ -73,6 +76,44 @@ _LAST_REPORT_DIR: Path | None = None
 LARGE_TARGET_BYTES = 128 << 30
 # 软复位连续失败达到该次数后，本次运行不再自动复位（--reset-fail-limit 可调，0=不熔断）。
 DEFAULT_RESET_FAIL_LIMIT = 1
+
+
+def _paths(args=None) -> PathResolver:
+    """本次命令的统一路径解析器（main 解析一次后缓存到 ``args._paths``）。"""
+    cached = getattr(args, "_paths", None) if args is not None else None
+    if isinstance(cached, PathResolver):
+        return cached
+    return PathResolver.resolve(args)
+
+
+def _maybe_hint_legacy_db(args) -> None:
+    """默认/当前新位置无 DB 而旧 AppData DB 存在时提示一次；绝不自动迁移。"""
+    global _LEGACY_DB_HINT_SHOWN
+    if _LEGACY_DB_HINT_SHOWN:
+        return
+    text = _paths(args).legacy_db_hint_text()
+    if text:
+        _LEGACY_DB_HINT_SHOWN = True
+        print(text, file=sys.stderr)
+
+
+def _start_event_log(args, source_letter: str | None = None):
+    """按统一数据根目录启动日志；若日志目录在源盘上则本次不写日志（不静默回退）。
+
+    根目录可写性已在 main 入口检查；这里只负责“日志不写回源卷”的防呆。
+    """
+    paths = _paths(args)
+    if source_letter:
+        source = str(source_letter).rstrip(":").upper()
+        drive = paths.logs_dir.drive.rstrip("\\/:").upper()
+        if drive and drive == source:
+            print(
+                f"警告: 日志目录 {paths.logs_dir} 位于正在抢救的源盘 {source}: 上，"
+                f"本次不写日志；请用 --data-dir 指定其他磁盘上的可写目录。",
+                file=sys.stderr,
+            )
+            return None
+    return eventlog.start(path=paths.logs_dir)
 
 
 # --------------------------------------------------------------------------
@@ -571,18 +612,13 @@ def _timestamp() -> str:
     return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
-def _new_report_dir(scan_id: int | None = None, prefix: str = "scan") -> Path:
-    root = Path.cwd() / "ResilientDisk_Reports"
-    if scan_id is None:
-        base = root / f"{prefix}_{_timestamp()}"
-    else:
-        base = root / f"{prefix}_{scan_id}"
-    candidate = base
-    suffix = 2
-    while candidate.exists():
-        candidate = base.with_name(f"{base.name}_{suffix}")
-        suffix += 1
-    return candidate
+def _new_report_dir(
+    scan_id: int | None = None,
+    prefix: str = "scan",
+    paths: PathResolver | None = None,
+) -> Path:
+    resolver = paths or PathResolver.resolve()
+    return resolver.new_report_dir(scan_id=scan_id, prefix=prefix, timestamp=_timestamp())
 
 
 def _resolve_report_dir(args, config: dict | None = None, scan_id: int | None = None) -> Path:
@@ -592,7 +628,7 @@ def _resolve_report_dir(args, config: dict | None = None, scan_id: int | None = 
     stored = (config or {}).get("report_dir")
     if stored:
         return Path(stored).expanduser().resolve()
-    return _new_report_dir(scan_id)
+    return _new_report_dir(scan_id, paths=_paths(args))
 
 
 def _open_path(path: Path, args=None, label: str = "报告文件夹") -> None:
@@ -1477,10 +1513,10 @@ def cmd_bind(args) -> int:
     if not winio.IS_WINDOWS:
         print("仅支持 Windows", file=sys.stderr)
         return 2
-    eventlog.start(
-        avoid_drive=_source_drive_of_target(getattr(args, "volume", "") or "", "volume")
+    _start_event_log(
+        args, _source_drive_of_target(getattr(args, "volume", "") or "", "volume")
     )
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     try:
         wanted = (
             str(args.volume or "").strip().upper().rstrip("\\").rstrip(":")
@@ -1774,8 +1810,9 @@ def cmd_scan(args) -> int:
     if final_pause_every < 0 or final_pause_seconds < 0:
         print("--final-surgical-pause-every / --final-surgical-pause-seconds 不能为负", file=sys.stderr)
         return 2
-    eventlog.start(
-        avoid_drive=_source_drive_of_target(getattr(args, "volume", "") or "", "volume")
+    _paths_for_scan = _paths(args)
+    _start_event_log(
+        args, _source_drive_of_target(getattr(args, "volume", "") or "", "volume")
     )
     if check_mode:
         print(
@@ -1836,7 +1873,7 @@ def cmd_scan(args) -> int:
 
         if args.plan_only:
             # 只打印计划：不创建数据库（已有数据库时仍可复用历史黑名单）
-            db_path = Path(args.db).expanduser() if args.db else default_db_path()
+            db_path = _paths_for_scan.db_path
             blacklist = IntervalSet()
             if db_path.exists():
                 temp_store = Store(db_path)
@@ -1863,7 +1900,7 @@ def cmd_scan(args) -> int:
             _print_log_path()
             return 0
 
-        store = Store(args.db)
+        store = Store(_paths(args).db_path)
         binding = None
         if target_kind == "volume":
             binding = _capture_binding_if_needed(store, raw_target)
@@ -2206,14 +2243,17 @@ def cmd_check(args) -> int:
     if getattr(args, "output_dir", None):
         argv += ["--output-dir", str(args.output_dir)]
     argv += ["--no-rescan", "--no-blacklist", "--label", "体检"]
+    paths = _paths(args)
     scan_args = build_parser().parse_args(argv)
     scan_args.db = getattr(args, "db", None)
+    # 共用本次 check 的 PathResolver（--data-dir / 环境 / 默认根目录保持一致）。
+    scan_args._paths = paths
     scan_args._config_override = config
     scan_args._check_mode = True
     scan_args._check_quick = bool(getattr(args, "quick", False))
     if not getattr(scan_args, "output_dir", None):
         # 需求指定默认目录 ResilientDisk_Reports/check_<时间戳>/。
-        scan_args.output_dir = str(_new_report_dir(prefix="check"))
+        scan_args.output_dir = str(_new_report_dir(prefix="check", paths=paths))
     return cmd_scan(scan_args)
 
 
@@ -2264,7 +2304,7 @@ def _choose_unfinished_scan(rows):
 
 
 def cmd_resume(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     selected_id = getattr(args, "scan_id", None)
     latest = bool(getattr(args, "latest", False))
     if selected_id is not None and latest:
@@ -2310,8 +2350,8 @@ def cmd_resume(args) -> int:
         return 2
     global _LAST_REPORT_DIR
     _LAST_REPORT_DIR = None
-    eventlog.start(
-        avoid_drive=_source_drive_of_target(row["target"] or "", row["target_kind"])
+    _start_event_log(
+        args, _source_drive_of_target(row["target"] or "", row["target_kind"])
     )
     if row["status"] == "done":
         print(f"扫描 #{row['id']} 已完成，无需续传", file=sys.stderr)
@@ -2624,15 +2664,15 @@ def cmd_resume(args) -> int:
 
 def cmd_surgical(args) -> int:
     """4K 极限定点回扫：只针对已知坏块区间，把还能读出的 4K 片段救回 .img。"""
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     row = store.get_scan(int(args.scan_id))
     if row is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
         store.close()
         return 2
     scan_id = int(row["id"])
-    eventlog.start(
-        avoid_drive=_source_drive_of_target(row["target"] or "", row["target_kind"])
+    _start_event_log(
+        args, _source_drive_of_target(row["target"] or "", row["target_kind"])
     )
     total_bytes = int(row["total_bytes"] or 0)
     config_data = json.loads(row["config_json"] or "{}")
@@ -2746,9 +2786,13 @@ def cmd_surgical(args) -> int:
         else:
             image_path = _image_path_from_config(config_data)
         if image_path is None:
-            default_dir = Path.cwd() / "ResilientDisk_Images"
+            default_dir = _paths(args).images_dir
             source_drive = _source_drive_of_target(target_path, row["target_kind"])
-            if source_drive and default_dir.drive.upper() == f"{source_drive.upper()}:":
+            if (
+                source_drive
+                and default_dir.drive.rstrip("\\/:").upper()
+                == source_drive.rstrip("\\/:").upper()
+            ):
                 default_dir = store.data_dir / "images"
             default_dir.mkdir(parents=True, exist_ok=True)
             image_path = default_dir / f"surgical_scan{scan_id}.img"
@@ -2891,15 +2935,15 @@ def cmd_surgical(args) -> int:
 
 def cmd_verify(args) -> int:
     """镜像完整性自检：只读镜像文件，绝不打开任何物理设备。"""
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     row = store.get_scan(int(args.scan_id))
     if row is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
         store.close()
         return 2
     scan_id = int(row["id"])
-    eventlog.start(
-        avoid_drive=_source_drive_of_target(row["target"] or "", row["target_kind"])
+    _start_event_log(
+        args, _source_drive_of_target(row["target"] or "", row["target_kind"])
     )
     config_data = json.loads(row["config_json"] or "{}")
     explicit_image = getattr(args, "image", None)
@@ -2941,7 +2985,7 @@ def cmd_verify(args) -> int:
             output = (
                 Path(stored_dir).expanduser()
                 if stored_dir
-                else _new_report_dir(scan_id)
+                else _new_report_dir(scan_id, paths=_paths(args))
             )
         outputs = image_verify.write_reports(result, output, scan_id=scan_id)
     except (OSError, KeyError, ValueError) as exc:
@@ -2978,7 +3022,7 @@ def cmd_verify(args) -> int:
 
 
 def cmd_scans(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     rows = store.list_scans(limit=int(args.limit))
     if args.json:
         print(to_json([dict(row) for row in rows]))
@@ -3007,7 +3051,7 @@ def cmd_scans(args) -> int:
 
 
 def cmd_info(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     row = store.get_scan(int(args.scan_id))
     if row is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
@@ -3100,7 +3144,7 @@ def cmd_info(args) -> int:
 
 
 def cmd_files(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     if store.get_scan(int(args.scan_id)) is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
         return 2
@@ -3133,7 +3177,7 @@ def cmd_files(args) -> int:
 
 
 def cmd_cluster(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     if store.get_scan(int(args.scan_id)) is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
         return 2
@@ -3168,7 +3212,7 @@ def cmd_cluster(args) -> int:
 
 
 def cmd_compare(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     gap = int(parse_size(args.gap, 0) or 0)
     clusters = {}
     for scan_id in (int(args.a), int(args.b)):
@@ -3198,7 +3242,7 @@ def cmd_compare(args) -> int:
 
 
 def cmd_report(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     row = store.get_scan(int(args.scan_id))
     if row is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
@@ -3225,7 +3269,7 @@ def cmd_report(args) -> int:
 
 
 def cmd_visualize(args) -> int:
-    store = Store(args.db)
+    store = Store(_paths(args).db_path)
     row = store.get_scan(int(args.scan_id))
     if row is None:
         print(f"扫描记录不存在: {args.scan_id}", file=sys.stderr)
@@ -3239,7 +3283,7 @@ def cmd_visualize(args) -> int:
     elif config.get("report_dir"):
         out = Path(config["report_dir"]).expanduser() / "report.html"
     else:
-        out = _new_report_dir(int(row["id"])) / "report.html"
+        out = _new_report_dir(int(row["id"]), paths=_paths(args)) / "report.html"
     path = write_html(
         store, int(row["id"]), out, gap=int(parse_size(args.gap, 0) or 0), max_files=int(args.max_files)
     )
@@ -3254,15 +3298,15 @@ def cmd_doctor(args) -> int:
     print(f"ResilientDisk {__version__}")
     print(f"Python {sys.version.split()[0]} / {sys.platform}")
     print(f"管理员权限: {'是' if winio.is_admin() else '否（扫描物理磁盘需要）'}")
-    data_dir = Path(args.db).expanduser().parent if args.db else default_db_path().parent
-    print(f"数据目录: {data_dir}")
+    paths = _paths(args)
+    print(paths.describe())
+    legacy_hint = paths.legacy_db_hint_text()
+    if legacy_hint:
+        print(legacy_hint)
     try:
-        data_dir.mkdir(parents=True, exist_ok=True)
-        probe_file = data_dir / ".write-test"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink()
+        paths.ensure_writable()
         print("  可写: 是")
-    except OSError as exc:
+    except (OSError, DataRootError) as exc:
         print(f"  可写: 否（{exc}）")
     if winio.IS_WINDOWS:
         try:
@@ -3274,7 +3318,7 @@ def cmd_doctor(args) -> int:
         except OSError as exc:
             print(f"卷枚举失败: {exc}")
         try:
-            doctor_store = Store(args.db)
+            doctor_store = Store(paths.db_path)
             bindings = doctor_store.list_device_bindings()
             doctor_store.close()
             print(f"已捕获设备 InstanceID: {len(bindings)} 个")
@@ -3336,26 +3380,28 @@ def _ask_mode() -> int:
 
 
 def _ask_image_path(source_letter: str | None = None) -> str:
-    """询问镜像路径；直接回车默认写到当前目录下的 ResilientDisk_Images。
+    """询问镜像路径；直接回车默认写到数据根目录下的 ResilientDisk_Images。
 
-    若当前目录就在源盘上，默认改到用户目录，避免把镜像写回正在抢救的设备；
+    V1.4.0 起默认路径来自统一 ``PathResolver``（冻结版 exe 同目录 / 源码运行 CWD）。
+    若默认根目录就在源盘上，默认改到用户目录，避免把镜像写回正在抢救的设备；
     用户手工输入源盘路径也会被拒绝并重新询问。
     """
-    default_name = f"rescue_{_timestamp()}.img"
-    default = Path("ResilientDisk_Images") / default_name
+    stamp = _timestamp()
+    default_name = f"rescue_{stamp}.img"
+    default = PathResolver.resolve().default_image_path(stamp)
     source_drive = f"{source_letter.upper()}:" if source_letter else None
     if source_drive and default.resolve().drive.upper() == source_drive:
         fallback = Path.home() / "ResilientDisk_Images" / default_name
         if fallback.resolve().drive.upper() == source_drive:
             default = None
             print(
-                f"⚠ 当前目录和用户目录都位于源盘 {source_drive}，"
+                f"⚠ 数据根目录和用户目录都位于源盘 {source_drive}，"
                 f"请手工输入其他磁盘上的镜像路径"
             )
         else:
-            print(f"⚠ 当前目录位于源盘 {source_drive}，默认镜像改为 {fallback}")
+            print(f"⚠ 数据根目录位于源盘 {source_drive}，默认镜像改为 {fallback}")
             default = fallback
-    prompt = "请输入镜像保存路径（如 D:\\rescue\\disk.img，直接回车默认存到当前目录）: "
+    prompt = "请输入镜像保存路径（如 D:\\rescue\\disk.img，直接回车使用默认数据目录）: "
     while True:
         raw = input(prompt).strip()
         if not raw:
@@ -3549,9 +3595,14 @@ def _wizard_body() -> int:
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
+        "--data-dir",
+        default=argparse.SUPPRESS,
+        help="数据根目录（可选子命令后；优先级 --data-dir > RESILIENTDISK_DATA > 默认）",
+    )
+    common.add_argument(
         "--db",
         default=argparse.SUPPRESS,
-        help="SQLite 数据库路径（默认 %%LOCALAPPDATA%%\\ResilientDisk\\resilientdisk.db）",
+        help="SQLite 数据库路径（默认 <data-dir>\\resilientdisk.db；兼容旧参数）",
     )
 
     parser = argparse.ArgumentParser(
@@ -3569,6 +3620,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", action="version", version=f"ResilientDisk {__version__}")
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="数据根目录（可放在子命令前后；默认冻结版 exe 同目录 / 源码运行 CWD）",
+    )
     parser.add_argument(
         "--db",
         default=None,
@@ -3631,7 +3687,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", help="扫描名称备注")
     p.add_argument(
         "--output-dir", "--out", dest="output_dir",
-        help="报告输出目录（默认当前目录\\ResilientDisk_Reports\\scan_<时间戳>）",
+        help="报告输出目录（默认 <data-dir>\\ResilientDisk_Reports\\scan_<时间戳>）",
     )
     p.add_argument("--no-open", action="store_true", help="生成报告后不自动打开文件夹")
     p.add_argument("--no-export", action="store_true", help="扫描结束不生成报告")
@@ -3807,7 +3863,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-fs", action="store_true", help="跳过文件系统解析，纯扇区只读体检")
     p.add_argument("--overwrite-image", action="store_true", help="允许覆盖已存在且非空的镜像")
     p.add_argument("--allow-large", action="store_true", help="目标 >128GB 时不再询问")
-    p.add_argument("--output-dir", "--out", dest="output_dir", help="体检报告目录（默认 ResilientDisk_Reports/check_<时间戳>/）")
+    p.add_argument("--output-dir", "--out", dest="output_dir", help="体检报告目录（默认 <data-dir>/ResilientDisk_Reports/check_<时间戳>/）")
     p.add_argument("--no-open", action="store_true", help="体检完成后不自动打开报告目录")
     p.add_argument("--yes", "-y", action="store_true", help="跳过开始确认")
     p.set_defaults(func=cmd_check)
@@ -4053,6 +4109,18 @@ def main(argv=None) -> int:
         return cmd_gui()
     parser = build_parser()
     args = parser.parse_args(argv)
+    command = getattr(args, "command", None)
+    paths = PathResolver.resolve(args)
+    args._paths = paths
+    # --version / --help 由 argparse 在 parse_args 内直接退出（不走到这里），
+    # 因此它们不写文件、也不要求数据根目录可写。
+    if command not in ("devices", "volumes", "doctor"):
+        try:
+            paths.ensure_writable()
+        except DataRootError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        _maybe_hint_legacy_db(args)
     try:
         try:
             return int(args.func(args) or 0)

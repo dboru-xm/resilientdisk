@@ -22,6 +22,7 @@ from .presets import (
     ModePreset,
 )
 from .util import human_size
+from .paths import PathResolver
 
 # 仅 run_gui() 填充；给类型检查与阅读用（运行时可为 None）。
 tk = None
@@ -34,9 +35,23 @@ class TkUnavailableError(RuntimeError):
 
 
 def default_image_path(timestamp: str | None = None) -> str:
-    """GUI 镜像路径默认值：ResilientDisk_Images/rescue_<时间戳>.img。"""
+    """GUI 镜像路径默认值：``<data_root>/ResilientDisk_Images/rescue_<时间戳>.img``。
+
+    V1.4.0 起与 CLI 共用 ``PathResolver``（冻结版根目录 = exe 同目录；
+    源码运行 = CWD；``RESILIENTDISK_DATA`` 可覆盖），不再固定相对 CWD。
+    """
     stamp = timestamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    return str(Path("ResilientDisk_Images") / f"rescue_{stamp}.img")
+    return str(PathResolver.from_environment().default_image_path(stamp))
+
+
+def default_report_dir(
+    scan_id: int | None = None,
+    prefix: str = "scan",
+    timestamp: str | None = None,
+) -> str:
+    """GUI 任务完成后的默认报告目录（由 CLI 的同一 ``PathResolver`` 生成）。"""
+    stamp = timestamp or datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    return str(PathResolver.from_environment().new_report_dir(scan_id, prefix, stamp))
 
 
 def effective_create_image(preset: ModePreset, requested: bool) -> bool:
@@ -502,6 +517,7 @@ class _WizardApp:
 __all__ = [
     "TkUnavailableError",
     "default_image_path",
+    "default_report_dir",
     "effective_create_image",
     "validate_image_path",
     "job_argv_for",

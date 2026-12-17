@@ -525,9 +525,14 @@ class TestGuiLogic(unittest.TestCase):
         self.assertTrue(gui.effective_create_image(presets.VERY_SLOW_RESCUE, False))
         self.assertTrue(presets.GENTLE_RESCUE.image_locked)
         self.assertTrue(presets.VERY_SLOW_RESCUE.image_locked)
+        from resilientdisk.paths import PathResolver
+
         self.assertRegex(
             gui.default_image_path(),
-            r"^ResilientDisk_Images[\\/]rescue_\d{8}_\d{6}\.img$",
+            r"ResilientDisk_Images[\\/]rescue_\d{8}_\d{6}\.img$",
+        )
+        self.assertTrue(
+            gui.default_image_path().startswith(str(PathResolver.from_environment().images_dir))
         )
         with self.assertRaises(ValueError):
             gui.validate_image_path(r"H:\bad.img", "H")

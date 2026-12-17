@@ -7,9 +7,11 @@
   便于直接贴给 AI 分析；
 * 通过 ``queue.Queue`` + 后台线程写盘：扫描热路径只做一次入队，
   不碰文件 IO；队列满时丢弃并计数，绝不阻塞扫描；
-* 路径：打包后为 ``exe 所在目录\\logs\\``，源码运行时为 ``当前目录\\logs\\``；
-  若该目录不可写或位于正在抢救的源盘上，回退到
-  ``%LOCALAPPDATA%\\ResilientDisk\\logs``；
+* V1.4.0 起路径来自统一 ``PathResolver``：默认 ``<data_root>\\logs\\``
+  （冻结版 ``<exe 目录>\\logs``；源码运行 ``<当前目录>\\logs``；
+  ``RESILIENTDISK_DATA`` / ``RESILIENTDISK_LOG_DIR`` 仍可覆盖）；
+  CLI 在启动日志前已做根目录可写性检查，不会静默回退 ``%LOCALAPPDATA%``；
+  仅低层 API ``start(path=None, avoid_drive=...)`` 保留旧的回退候选用于兼容；
 * 文件名：``resilientdisk_YYYYmmdd_HHMMSS.log``；
 * 日志系统本身出错绝不能影响扫描：所有写入失败都被吞掉。
 
@@ -88,15 +90,10 @@ def winerror_name(code) -> str:
 
 
 def default_log_dir() -> Path:
-    """默认日志目录：exe 所在目录 / 源码运行的当前目录下的 ``logs``。"""
-    override = os.environ.get("RESILIENTDISK_LOG_DIR")
-    if override:
-        return Path(override).expanduser()
-    if getattr(sys, "frozen", False):
-        base = Path(sys.executable).resolve().parent
-    else:
-        base = Path.cwd()
-    return base / "logs"
+    """默认日志目录：与 CLI/GUI 共用的 ``PathResolver.logs_dir``。"""
+    from .paths import PathResolver
+
+    return PathResolver.from_environment().logs_dir
 
 
 def fallback_log_dir() -> Path:

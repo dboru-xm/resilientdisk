@@ -21,11 +21,21 @@ class TestCli(unittest.TestCase):
         build_ntfs_image(cls.image)
         cls.data = cls.dir / "data"
         cls.data.mkdir(parents=True, exist_ok=True)
+        cls._previous_data_env = os.environ.get("RESILIENTDISK_DATA")
         os.environ["RESILIENTDISK_DATA"] = str(cls.data)
         for name in ("resilientdisk.db", "resilientdisk.db-wal", "resilientdisk.db-shm"):
             candidate = cls.data / name
             if candidate.exists():
                 candidate.unlink()
+
+    @classmethod
+    def tearDownClass(cls):
+        # V1.4.0：RESILIENTDISK_DATA 现在是统一数据根目录（影响 DB/报告/镜像/日志），
+        # 不能泄漏给后续测试类。
+        if cls._previous_data_env is None:
+            os.environ.pop("RESILIENTDISK_DATA", None)
+        else:
+            os.environ["RESILIENTDISK_DATA"] = cls._previous_data_env
 
     def _run(self, argv):
         out = io.StringIO()
